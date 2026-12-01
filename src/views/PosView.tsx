@@ -6,6 +6,9 @@ import { ServiceChargeBox } from '@/components/ServiceChargeBox';
 import { checkDiscount, checkServiceCharge, type DiscountInput } from '@/lib/billDiscount';
 import { useOwnerAccess } from '@/lib/ownerAccess';
 import { readCachedGstSettings } from '@/lib/gst';
+import { CreditGuardBox } from '@/components/CreditGuardBox';
+import { checkCredit, creditBlockMessage } from '@/lib/creditLimit';
+import { tr } from '@/i18n/engine';
 
 const CATEGORIES = ['all', 'IPA', 'Stout', 'Lager', 'Wheat'];
 
@@ -65,6 +68,15 @@ export function PosView() {
           alert(check.error);
           return;
         }
+      }
+    }
+    // Staff cannot put a bill on tab if it takes the customer over the credit limit. The owner can (and is asked to confirm).
+    if (method === 'Tab') {
+      const cust = db.customers.find(c => c.id === cartCustomerId);
+      const blocked = creditBlockMessage(checkCredit(cust, total), cust?.name ?? '', isOwner);
+      if (blocked) {
+        alert(tr(blocked));
+        return;
       }
     }
     const invId = processCheckout(method);
@@ -178,6 +190,7 @@ export function PosView() {
             </select>
             <button onClick={() => openModal('customer')} className="bg-zinc-800 border border-zinc-700 text-zinc-300 hover:bg-zinc-700 rounded-lg px-3 py-1.5 text-xs" title="Add New Customer">+</button>
           </div>
+          <CreditGuardBox customer={db.customers.find(c => c.id === cartCustomerId)} billTotal={total} isOwner={isOwner} />
         </div>
 
         <div className="flex-1 overflow-y-auto scrollbar-thin py-3 space-y-2">
