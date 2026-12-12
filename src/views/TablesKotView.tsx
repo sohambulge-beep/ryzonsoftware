@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useStore } from '@/store';
 import { fmtMoney, fmtTime } from '@/utils';
 import type { DiningTable, TableOrder, KotItem, KotRecord } from '@/types';
+import { bestOffer, resolveLinePrice, withLinePrice } from '@/lib/happyHour';
 import * as svc from '@/lib/tablesKotService';
 import { TableFormModal } from '@/modals/TableFormModal';
 import { KotPrintModal } from '@/modals/KotPrintModal';
@@ -112,9 +113,13 @@ export function TablesKotView() {
         return prev;
       }
       if (existing) {
-        return prev.map(i => (i.beerId === tapId ? { ...i, qty: newQty } : i));
+        // Happy Hour: the line gets the rate valid right now (unchanged when no offer is live).
+        return prev.map(i =>
+          i.beerId === tapId ? withLinePrice({ ...i, qty: newQty }, resolveLinePrice(db.happyHours, i, tap.pricePerPint)) : i,
+        );
       }
-      return [...prev, { beerId: tap.id, beerName: tap.name, qty: 1, unitPrice: tap.pricePerPint }];
+      const base = { beerId: tap.id, beerName: tap.name, qty: 1, unitPrice: tap.pricePerPint };
+      return [...prev, withLinePrice(base, resolveLinePrice(db.happyHours, base, tap.pricePerPint))];
     });
   };
 
@@ -128,7 +133,15 @@ export function TablesKotView() {
       alert(`Keg me sirf ${tap.currentLiters.toFixed(1)}L bacha hai!`);
       return;
     }
-    setDraft(prev => prev.map(i => (i.beerId === beerId ? { ...i, qty } : i)));
+    setDraft(prev =>
+      prev.map(i =>
+        i.beerId === beerId
+          ? tap
+            ? withLinePrice({ ...i, qty }, resolveLinePrice(db.happyHours, i, tap.pricePerPint))
+            : { ...i, qty }
+          : i,
+      ),
+    );
   };
 
   const subtotal = draft.reduce((s, i) => s + i.qty * i.unitPrice, 0);
@@ -271,6 +284,7 @@ export function TablesKotView() {
           litersTotal: i.qty * 0.5,
           costTotal: i.qty * 0.5 * (tap?.costPerLiter ?? 0),
           total: i.qty * i.unitPrice,
+          ...(i.originalUnitPrice !== undefined ? { originalUnitPrice: i.originalUnitPrice, happyHourName: i.happyHourName } : {}),
         };
       });
       const invoiceId = processTableCheckout(items, method);
@@ -477,7 +491,19 @@ export function TablesKotView() {
                             className={`p-2 rounded-lg border text-left text-[11px] transition ${out ? 'opacity-40 border-red-900/40 cursor-not-allowed' : 'bg-zinc-950/70 border-zinc-800 hover:border-amber-500/60 cursor-pointer'}`}>
                             <div className="font-bold text-zinc-200 truncate">{t.name}</div>
                             <div className="flex justify-between mt-1 font-mono">
-                              <span className="text-amber-400">{fmtMoney(t.pricePerPint)}</span>
+                              <span className="text-amber-400">
+                                {(() => {
+                                  const o = bestOffer(db.happyHours, t.id, t.pricePerPint);
+                                  return o ? (
+                                    <>
+                                      <span className="line-through text-zinc-500 mr-1">{fmtMoney(t.pricePerPint)}</span>
+                                      <span className="text-emerald-400">{fmtMoney(o.price)}</span>
+                                    </>
+                                  ) : (
+                                    fmtMoney(t.pricePerPint)
+                                  );
+                                })()}
+                              </span>
                               <span className={t.currentLiters < 5 ? 'text-red-400' : 'text-zinc-500'}>{t.currentLiters.toFixed(0)}L</span>
                             </div>
                           </button>
@@ -494,7 +520,14 @@ export function TablesKotView() {
                       <div key={i.beerId} className="p-2 rounded-lg bg-zinc-950/70 border border-zinc-800 flex items-center justify-between text-xs">
                         <div className="flex-1 pr-2 min-w-0">
                           <div className="font-bold text-zinc-200 truncate">{i.beerName}</div>
-                          <div className="text-[10px] text-zinc-400 font-mono">{fmtMoney(i.unitPrice)}/pt</div>
+                          <div className="text-[10px] text-zinc-400 font-mono">
+                            {fmtMoney(i.unitPrice)}/pt
+                            {i.originalUnitPrice !== undefined && (
+                              <span className="ml-1 text-emerald-400">
+                                HAPPY HOUR <span className="line-through text-zinc-500">{fmtMoney(i.originalUnitPrice)}</span>
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <div className="flex items-center gap-2">
                           <div className="flex items-center bg-zinc-900 border border-zinc-700 rounded-md">
