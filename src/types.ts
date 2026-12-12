@@ -71,6 +71,9 @@ export interface InvoiceItem {
   recipeId?: string;
   /** Cocktail line only: litres of each ingredient that ONE drink uses (stock is cut from these). */
   recipeIngredients?: { tapId: string; liters: number }[];
+  /** Happy Hour only: the normal rate, and the offer that lowered it. Absent when no offer applied. */
+  originalUnitPrice?: number;
+  happyHourName?: string;
 }
 
 export interface Invoice {
@@ -170,6 +173,9 @@ export interface CartItem {
   recipeId?: string;
   /** Cocktail line only: litres of each ingredient that ONE drink uses (stock is cut from these). */
   recipeIngredients?: { tapId: string; liters: number }[];
+  /** Happy Hour only: the normal rate, and the offer that lowered it. Absent when no offer applied. */
+  originalUnitPrice?: number;
+  happyHourName?: string;
 }
 
 export interface KotItem {
@@ -178,6 +184,9 @@ export interface KotItem {
   qty: number;
   unitPrice: number;
   cancelled?: boolean;
+  /** Happy Hour only: the normal rate, and the offer that lowered it. Absent when no offer applied. */
+  originalUnitPrice?: number;
+  happyHourName?: string;
 }
 
 export interface DiningTable {
@@ -233,6 +242,25 @@ export interface Recipe {
   createdAt: string;
 }
 
+/** A Happy Hour offer: these days, between these times, this discount on these items. */
+export interface HappyHourRule {
+  id: string;
+  name: string;
+  /** 0 = Sunday ... 6 = Saturday */
+  days: number[];
+  /** 24-hour "HH:MM". If end is earlier than start the offer runs past midnight. */
+  start: string;
+  end: string;
+  /** percent = % off, flat = rupees off each, fixed = every item costs this much. */
+  discountType: 'percent' | 'flat' | 'fixed';
+  value: number;
+  appliesTo: 'all' | 'beers' | 'cocktails' | 'items';
+  /** Used only when appliesTo is 'items': keg ids and/or cocktail recipe ids. */
+  itemIds: string[];
+  active: boolean;
+  createdAt: string;
+}
+
 export interface AppData {
   settings: Settings;
   taps: Tap[];
@@ -244,12 +272,14 @@ export interface AppData {
   expenses: Expense[];
   /** Cocktail recipes (optional so older saved data and backups still load). */
   recipes?: Recipe[];
+  /** Happy Hour offers (optional so older saved data and backups still load). */
+  happyHours?: HappyHourRule[];
 }
 
 export type ViewId =
   | 'dashboard' | 'pos' | 'billing' | 'customers' | 'expenses'
   | 'inventory' | 'suppliers' | 'payments' | 'profitloss'
-  | 'reports' | 'backup' | 'owner' | 'insights' | 'settings' | 'staff' | 'gst' | 'tableskot' | 'excise' | 'bank' | 'export' | 'activity' | 'returns' | 'stockaudit' | 'cocktails';
+  | 'reports' | 'backup' | 'owner' | 'insights' | 'settings' | 'staff' | 'gst' | 'tableskot' | 'excise' | 'bank' | 'export' | 'activity' | 'returns' | 'stockaudit' | 'cocktails' | 'happyhour';
 
 export type ModalId =
   | 'purchase' | 'supplier' | 'payment' | 'customer' | 'beer'
