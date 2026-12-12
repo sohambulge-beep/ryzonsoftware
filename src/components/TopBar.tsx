@@ -26,6 +26,7 @@ const TITLES: Record<ViewId, { title: string; subtitle: string }> = {
     export: { title: 'Export', subtitle: 'Download your business data as CSV' },
     activity: { title: 'Activity log', subtitle: 'History of excise and bank changes' },
     stockaudit: { title: 'Stock Audit', subtitle: 'Compare the real litres in each keg with the software and see the shortage' },
+    happyhour: { title: 'Happy Hour', subtitle: 'Set day and time offers: the billing screen lowers the rate by itself and brings it back after the end time' },
     cocktails: { title: 'Cocktail Recipes', subtitle: 'Make cocktails from your stock: every sale cuts each ingredient (ml) from stock automatically' },
     returns: { title: 'Sales Returns & Credit Notes', subtitle: 'Take back items from a bill: stock returns to the keg and the bill is reduced' },
   suppliers: { title: 'Suppliers & Purchases', subtitle: 'Record keg purchases with automatic inventory restock and cost tracking' },
