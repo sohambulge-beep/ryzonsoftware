@@ -1,4 +1,5 @@
 import type { CartItem, Recipe, Tap } from '@/types';
+import type { LinePrice } from '@/lib/happyHour';
 
 /**
  * Cocktail recipes with ingredient-wise stock cut.
@@ -107,21 +108,30 @@ export function recipeIsValid(recipe: Recipe): boolean {
   );
 }
 
-/** Builds the bill line for `qty` drinks of a recipe. */
-export function buildRecipeLine(recipe: Recipe, taps: Tap[], qty: number): CartItem {
+/**
+ * Builds the bill line for `qty` drinks of a recipe.
+ * `price` is optional: when a Happy Hour offer is live the caller passes the offer price here.
+ */
+export function buildRecipeLine(recipe: Recipe, taps: Tap[], qty: number, price?: LinePrice): CartItem {
   const perDrinkCost = recipeCost(recipe, taps);
-  return {
+  const unitPrice = price ? price.unitPrice : recipe.price;
+  const line: CartItem = {
     beerId: recipeLineId(recipe.id),
     beerName: recipe.name,
     qty,
-    unitPrice: recipe.price,
+    unitPrice,
     // No keg is linked to this line, so the old "litres per pint" logic leaves it alone.
     litersTotal: 0,
     costTotal: r2(perDrinkCost * qty),
-    total: r2(recipe.price * qty),
+    total: r2(unitPrice * qty),
     recipeId: recipe.id,
     recipeIngredients: ingredientsPerDrink(recipe),
   };
+  if (price && price.originalUnitPrice !== undefined) {
+    line.originalUnitPrice = price.originalUnitPrice;
+    line.happyHourName = price.happyHourName;
+  }
+  return line;
 }
 
 /**
