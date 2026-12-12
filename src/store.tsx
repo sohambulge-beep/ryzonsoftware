@@ -1,10 +1,11 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
-import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings } from './types';
+import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings, Recipe, RecipeIngredient } from './types';
 import { loadState, saveState, resetToSample, clearAllData, bootFromIdb } from './data';
 import { genId, genInvoiceNo, genReceiptNo, genPoNo, todayStr } from './utils';
 import { addVoidEntry, whoAmI } from './lib/voidLog';
 import { addReturnEntry, type ReturnLine } from './lib/salesReturnLog';
 import { applyDiscountToDb, type DiscountInput } from './lib/billDiscount';
+import { applyRecipeStock, buildRecipeLine, isRecipeLineId, recipeIsValid, recipeLineId, ticketShortage } from './lib/cocktails';
 import {
   alwaysInterstate,
   computeGst,
@@ -29,6 +30,15 @@ export interface CustomerInput {
   billingAddress?: string;
   stateName?: string;
   stateCode?: string;
+}
+
+export interface RecipeInput {
+  id?: string;
+  name: string;
+  price: number;
+  category?: string;
+  ingredients: RecipeIngredient[];
+  active: boolean;
 }
 
 // ---------- Two-phone merge support ----------
@@ -126,14 +136,22 @@ export function buildReturn(db: AppData, invoiceId: string, req: { beerId: strin
   const next: AppData = {
     ...db,
     invoices: db.invoices.map(i => (i.id === inv.id ? invoice : i)),
-    taps: db.taps.map(t => {
-      const back = lines.reduce((s, l) => {
-        if (l.beerId !== t.id) return s;
+    taps: applyRecipeStock(
+      db.taps.map(t => {
+        const back = lines.reduce((s, l) => {
+          if (l.beerId !== t.id) return s;
+          const orig = inv.items.find(i => i.beerId === l.beerId);
+          return s + (orig ? (orig.litersTotal || 0) * (l.qty / orig.qty) : 0);
+        }, 0);
+        return back > 0 ? { ...t, currentLiters: r3(t.currentLiters + back) } : t;
+      }),
+      // Cocktail lines: the returned drinks give their ingredients back to stock.
+      lines.flatMap(l => {
         const orig = inv.items.find(i => i.beerId === l.beerId);
-        return s + (orig ? (orig.litersTotal || 0) * (l.qty / orig.qty) : 0);
-      }, 0);
-      return back > 0 ? { ...t, currentLiters: r3(t.currentLiters + back) } : t;
-    }),
+        return orig && orig.recipeId ? [{ ...orig, qty: l.qty }] : [];
+      }),
+      'restore',
+    ),
     customers: db.customers.map(c =>
       c.id === inv.customerId
         ? {
@@ -157,10 +175,14 @@ function applyVoid(db: AppData, id: string): AppData {
   return {
     ...db,
     invoices: db.invoices.filter(i => i.id !== id),
-    taps: db.taps.map(t => {
-      const back = inv.items.filter(i => i.beerId === t.id).reduce((s, i) => s + (i.litersTotal || 0), 0);
-      return back > 0 ? { ...t, currentLiters: t.currentLiters + back } : t;
-    }),
+    taps: applyRecipeStock(
+      db.taps.map(t => {
+        const back = inv.items.filter(i => i.beerId === t.id).reduce((s, i) => s + (i.litersTotal || 0), 0);
+        return back > 0 ? { ...t, currentLiters: t.currentLiters + back } : t;
+      }),
+      inv.items, // cocktail lines put their ingredients back too
+      'restore',
+    ),
     customers: db.customers.map(c =>
       c.id === inv.customerId
         ? {
@@ -226,10 +248,14 @@ function applyPosEvent(db: AppData, ev: PosEvent): AppData {
       return {
         ...db,
         invoices: [...db.invoices, fresh],
-        taps: db.taps.map(t => {
-          const used = inv.items.filter(i => i.beerId === t.id).reduce((s, i) => s + (i.litersTotal || 0), 0);
-          return used > 0 ? { ...t, currentLiters: Math.max(0, t.currentLiters - used) } : t;
-        }),
+        taps: applyRecipeStock(
+          db.taps.map(t => {
+            const used = inv.items.filter(i => i.beerId === t.id).reduce((s, i) => s + (i.litersTotal || 0), 0);
+            return used > 0 ? { ...t, currentLiters: Math.max(0, t.currentLiters - used) } : t;
+          }),
+          inv.items, // cocktail lines cut their ingredients too
+          'cut',
+        ),
         customers: db.customers.map(c =>
           c.id === inv.customerId
             ? {
@@ -378,6 +404,9 @@ interface StoreContextValue {
   closeModal: () => void;
   clearCart: () => void;
   addToCart: (tapId: string) => void;
+  addRecipeToCart: (recipeId: string) => void;
+  saveRecipe: (data: RecipeInput) => { ok: boolean; message: string };
+  deleteRecipe: (id: string) => void;
   updateCartQty: (beerId: string, delta: number) => void;
   setCartCustomer: (customerId: string) => void;
   cartCustomerId: string;
@@ -482,7 +511,44 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  // Adds one cocktail to the ticket (or one more if it is already there).
+  const addRecipeToCart = useCallback((recipeId: string) => {
+    const recipe = (db.recipes ?? []).find(r => r.id === recipeId);
+    if (!recipe || !recipe.active || !recipeIsValid(recipe)) return;
+    const lineId = recipeLineId(recipe.id);
+    const existing = cart.find(i => i.beerId === lineId);
+    const next = existing
+      ? cart.map(i => (i.beerId === lineId ? buildRecipeLine(recipe, db.taps, i.qty + 1) : i))
+      : [...cart, buildRecipeLine(recipe, db.taps, 1)];
+    const short = ticketShortage(next, db.taps);
+    if (short) {
+      alert(short);
+      return;
+    }
+    setCart(next);
+  }, [cart, db.recipes, db.taps]);
+
   const updateCartQty = useCallback((beerId: string, delta: number) => {
+    // Cocktail lines are handled here; beer lines continue into the original code below, unchanged.
+    if (isRecipeLineId(beerId)) {
+      const item = cart.find(i => i.beerId === beerId);
+      if (!item) return;
+      const newQty = item.qty + delta;
+      if (newQty <= 0) {
+        setCart(cart.filter(i => i.beerId !== beerId));
+        return;
+      }
+      const recipe = (db.recipes ?? []).find(r => recipeLineId(r.id) === beerId);
+      if (!recipe) return; // recipe was deleted while it sat on the ticket
+      const next = cart.map(i => (i.beerId === beerId ? buildRecipeLine(recipe, db.taps, newQty) : i));
+      const short = delta > 0 ? ticketShortage(next, db.taps) : null;
+      if (short) {
+        alert(short);
+        return;
+      }
+      setCart(next);
+      return;
+    }
     setDb(prev => {
       const tap = prev.taps.find(t => t.id === beerId);
       setCart(prevCart => {
@@ -508,7 +574,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
       return prev;
     });
-  }, []);
+  }, [cart, db.recipes, db.taps]);
 
   const setCartCustomer = useCallback((customerId: string) => {
     setCartCustomerId(customerId);
@@ -583,7 +649,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       return {
         ...prev,
-        taps: newTaps,
+        taps: applyRecipeStock(newTaps, cart, 'cut'), // cocktail ingredients
         customers: newCustomers,
         invoices: [...prev.invoices, newInvoice],
       };
@@ -670,14 +736,61 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       };
       return {
         ...prev,
-        taps: prev.taps.map(tap => {
-          const item = items.find(candidate => candidate.beerId === tap.id);
-          return item ? { ...tap, currentLiters: Math.max(0, tap.currentLiters - item.litersTotal) } : tap;
-        }),
+        taps: applyRecipeStock(
+          prev.taps.map(tap => {
+            const item = items.find(candidate => candidate.beerId === tap.id);
+            return item ? { ...tap, currentLiters: Math.max(0, tap.currentLiters - item.litersTotal) } : tap;
+          }),
+          items, // cocktail ingredients
+          'cut',
+        ),
         invoices: [...prev.invoices, invoice],
       };
     });
     return invoiceId;
+  }, []);
+
+  const saveRecipe = useCallback((data: RecipeInput): { ok: boolean; message: string } => {
+    const name = data.name.trim();
+    // The same item twice in one recipe is added up into one row.
+    const merged = new Map<string, number>();
+    for (const i of data.ingredients) {
+      if (!i.tapId || !(i.ml > 0)) continue;
+      merged.set(i.tapId, Math.round(((merged.get(i.tapId) || 0) + i.ml) * 100) / 100);
+    }
+    const ingredients: RecipeIngredient[] = Array.from(merged, ([tapId, ml]) => ({ tapId, ml }));
+    const draft: Recipe = {
+      id: data.id ?? genId('rcp'),
+      name,
+      price: Number(data.price) || 0,
+      category: (data.category ?? '').trim(),
+      ingredients,
+      active: data.active,
+      createdAt: new Date().toISOString(),
+    };
+    if (!recipeIsValid(draft)) {
+      return { ok: false, message: 'Give the cocktail a name, a selling price and at least one ingredient with ml.' };
+    }
+    const list = db.recipes ?? [];
+    if (list.some(r => r.id !== draft.id && r.name.trim().toLowerCase() === name.toLowerCase())) {
+      return { ok: false, message: 'A cocktail with this name already exists.' };
+    }
+    setDb(prev => {
+      const cur = prev.recipes ?? [];
+      const exists = cur.some(r => r.id === draft.id);
+      return {
+        ...prev,
+        recipes: exists
+          ? cur.map(r => (r.id === draft.id ? { ...draft, createdAt: r.createdAt } : r))
+          : [...cur, draft],
+      };
+    });
+    return { ok: true, message: 'Cocktail saved.' };
+  }, [db.recipes]);
+
+  const deleteRecipe = useCallback((id: string) => {
+    // Old bills keep their own copy of the recipe numbers, so deleting is safe for history.
+    setDb(prev => ({ ...prev, recipes: (prev.recipes ?? []).filter(r => r.id !== id) }));
   }, []);
 
   const saveCustomer = useCallback((data: CustomerInput) => {
@@ -948,7 +1061,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const value: StoreContextValue = {
     db, cart, currentView, modal, navigate, openModal, closeModal,
-    clearCart, addToCart, updateCartQty, setCartCustomer, cartCustomerId,
+    clearCart, addToCart, addRecipeToCart, saveRecipe, deleteRecipe, updateCartQty, setCartCustomer, cartCustomerId,
     processCheckout, processTableCheckout, quickPour, saveCustomer, saveBeer, saveSupplier,
     saveExpense, deleteExpense, savePurchase, savePayment, voidInvoice, returnItems, applyDiscount,
     restoreData, loadSample, clearAll,
