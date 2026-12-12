@@ -33,6 +33,7 @@ const NAV_ITEMS: {
       { id: 'expenses', label: 'Expenses', icon: 'fa-solid fa-money-bill-wave' },
       { id: 'inventory', label: 'Stock & Kegs', icon: 'fa-solid fa-boxes-stacked' },
       { id: 'stockaudit', label: 'Stock Audit', icon: 'fa-solid fa-clipboard-check', iconClass: 'text-amber-400' },
+      { id: 'cocktails', label: 'Cocktail Recipes', icon: 'fa-solid fa-martini-glass-citrus', iconClass: 'text-pink-400' },
       { id: 'tableskot', label: 'Tables & KOT', icon: 'fa-solid fa-chair', iconClass: 'text-amber-400' },
       { id: 'excise', label: 'Excise', icon: 'fa-solid fa-wine-bottle', iconClass: 'text-amber-400' },
       { id: 'bank', label: 'Bank', icon: 'fa-solid fa-building-columns', iconClass: 'text-emerald-400' },
