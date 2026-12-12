@@ -1,10 +1,11 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
-import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings, Recipe, RecipeIngredient } from './types';
+import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings, Recipe, RecipeIngredient, HappyHourRule } from './types';
 import { loadState, saveState, resetToSample, clearAllData, bootFromIdb } from './data';
 import { genId, genInvoiceNo, genReceiptNo, genPoNo, todayStr } from './utils';
 import { addVoidEntry, whoAmI } from './lib/voidLog';
 import { addReturnEntry, type ReturnLine } from './lib/salesReturnLog';
 import { applyDiscountToDb, type DiscountInput } from './lib/billDiscount';
+import { resolveLinePrice, withLinePrice, validateRule } from './lib/happyHour';
 import { applyRecipeStock, buildRecipeLine, isRecipeLineId, recipeIsValid, recipeLineId, ticketShortage } from './lib/cocktails';
 import {
   alwaysInterstate,
@@ -38,6 +39,19 @@ export interface RecipeInput {
   price: number;
   category?: string;
   ingredients: RecipeIngredient[];
+  active: boolean;
+}
+
+export interface HappyHourInput {
+  id?: string;
+  name: string;
+  days: number[];
+  start: string;
+  end: string;
+  discountType: 'percent' | 'flat' | 'fixed';
+  value: number;
+  appliesTo: 'all' | 'beers' | 'cocktails' | 'items';
+  itemIds: string[];
   active: boolean;
 }
 
@@ -407,6 +421,8 @@ interface StoreContextValue {
   addRecipeToCart: (recipeId: string) => void;
   saveRecipe: (data: RecipeInput) => { ok: boolean; message: string };
   deleteRecipe: (id: string) => void;
+  saveHappyHour: (data: HappyHourInput) => { ok: boolean; message: string };
+  deleteHappyHour: (id: string) => void;
   updateCartQty: (beerId: string, delta: number) => void;
   setCartCustomer: (customerId: string) => void;
   cartCustomerId: string;
@@ -482,29 +498,37 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             alert(`Cannot add more pints! Only ${tap.currentLiters.toFixed(1)}L remaining in keg.`);
             return prevCart;
           }
-          return prevCart.map(i =>
-            i.beerId === tapId
-              ? {
-                  ...i,
-                  qty: i.qty + 1,
-                  litersTotal: (i.qty + 1) * 0.5,
-                  total: (i.qty + 1) * i.unitPrice,
-                  costTotal: (i.qty + 1) * 0.5 * tap.costPerLiter,
-                }
-              : i
-          );
+          return prevCart.map(i => {
+            if (i.beerId !== tapId) return i;
+            // Happy Hour: the line gets the rate that is valid right now (unchanged when no offer is live).
+            const price = resolveLinePrice(prev.happyHours, i, tap.pricePerPint);
+            return withLinePrice(
+              {
+                ...i,
+                qty: i.qty + 1,
+                litersTotal: (i.qty + 1) * 0.5,
+                total: (i.qty + 1) * price.unitPrice,
+                costTotal: (i.qty + 1) * 0.5 * tap.costPerLiter,
+              },
+              price,
+            );
+          });
         }
+        const price = resolveLinePrice(prev.happyHours, { beerId: tap.id, unitPrice: tap.pricePerPint }, tap.pricePerPint);
         return [
           ...prevCart,
-          {
-            beerId: tap.id,
-            beerName: tap.name,
-            qty: 1,
-            unitPrice: tap.pricePerPint,
-            litersTotal: 0.5,
-            costTotal: 0.5 * tap.costPerLiter,
-            total: tap.pricePerPint,
-          },
+          withLinePrice(
+            {
+              beerId: tap.id,
+              beerName: tap.name,
+              qty: 1,
+              unitPrice: tap.pricePerPint,
+              litersTotal: 0.5,
+              costTotal: 0.5 * tap.costPerLiter,
+              total: price.unitPrice,
+            },
+            price,
+          ),
         ];
       });
       return prev;
@@ -517,16 +541,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!recipe || !recipe.active || !recipeIsValid(recipe)) return;
     const lineId = recipeLineId(recipe.id);
     const existing = cart.find(i => i.beerId === lineId);
+    // Happy Hour rate for this cocktail right now (the normal price when no offer is live).
+    const hhPrice = resolveLinePrice(db.happyHours, { beerId: lineId, unitPrice: recipe.price }, recipe.price);
     const next = existing
-      ? cart.map(i => (i.beerId === lineId ? buildRecipeLine(recipe, db.taps, i.qty + 1) : i))
-      : [...cart, buildRecipeLine(recipe, db.taps, 1)];
+      ? cart.map(i => (i.beerId === lineId ? buildRecipeLine(recipe, db.taps, i.qty + 1, hhPrice) : i))
+      : [...cart, buildRecipeLine(recipe, db.taps, 1, hhPrice)];
     const short = ticketShortage(next, db.taps);
     if (short) {
       alert(short);
       return;
     }
     setCart(next);
-  }, [cart, db.recipes, db.taps]);
+  }, [cart, db.recipes, db.taps, db.happyHours]);
 
   const updateCartQty = useCallback((beerId: string, delta: number) => {
     // Cocktail lines are handled here; beer lines continue into the original code below, unchanged.
@@ -540,7 +566,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       const recipe = (db.recipes ?? []).find(r => recipeLineId(r.id) === beerId);
       if (!recipe) return; // recipe was deleted while it sat on the ticket
-      const next = cart.map(i => (i.beerId === beerId ? buildRecipeLine(recipe, db.taps, newQty) : i));
+      const hhPrice = resolveLinePrice(db.happyHours, { beerId, unitPrice: recipe.price }, recipe.price);
+      const next = cart.map(i => (i.beerId === beerId ? buildRecipeLine(recipe, db.taps, newQty, hhPrice) : i));
       const short = delta > 0 ? ticketShortage(next, db.taps) : null;
       if (short) {
         alert(short);
@@ -560,21 +587,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           alert(`Not enough beer in keg! Remaining: ${tap.currentLiters.toFixed(1)}L`);
           return prevCart;
         }
-        return prevCart.map(i =>
-          i.beerId === beerId
-            ? {
-                ...i,
-                qty: newQty,
-                litersTotal: newQty * 0.5,
-                total: newQty * i.unitPrice,
-                costTotal: newQty * 0.5 * (tap?.costPerLiter ?? i.costTotal / i.litersTotal),
-              }
-            : i
-        );
+        return prevCart.map(i => {
+          if (i.beerId !== beerId) return i;
+          // Happy Hour: use the rate valid right now. If the keg is gone, keep the line's own rate.
+          const price = tap
+            ? resolveLinePrice(prev.happyHours, i, tap.pricePerPint)
+            : { unitPrice: i.unitPrice, originalUnitPrice: i.originalUnitPrice, happyHourName: i.happyHourName };
+          return withLinePrice(
+            {
+              ...i,
+              qty: newQty,
+              litersTotal: newQty * 0.5,
+              total: newQty * price.unitPrice,
+              costTotal: newQty * 0.5 * (tap?.costPerLiter ?? i.costTotal / i.litersTotal),
+            },
+            price,
+          );
+        });
       });
       return prev;
     });
-  }, [cart, db.recipes, db.taps]);
+  }, [cart, db.recipes, db.taps, db.happyHours]);
 
   const setCartCustomer = useCallback((customerId: string) => {
     setCartCustomerId(customerId);
@@ -670,18 +703,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
 
       const costPerPint = tap.costPerLiter * 0.5;
-      const lineItem = {
-        beerId: tap.id,
-        beerName: tap.name,
-        qty: 1,
-        unitPrice: tap.pricePerPint,
-        litersTotal: 0.5,
-        costTotal: costPerPint,
-        total: tap.pricePerPint,
-      };
+      // Happy Hour: a quick pour is also sold at the offer rate while an offer is live.
+      const pourPrice = resolveLinePrice(prev.happyHours, { beerId: tap.id, unitPrice: tap.pricePerPint }, tap.pricePerPint);
+      const lineItem = withLinePrice(
+        {
+          beerId: tap.id,
+          beerName: tap.name,
+          qty: 1,
+          unitPrice: tap.pricePerPint,
+          litersTotal: 0.5,
+          costTotal: costPerPint,
+          total: pourPrice.unitPrice,
+        },
+        pourPrice,
+      );
       const gst = buildInvoiceGst([lineItem], prev.taps, undefined);
-      const subtotal = gst ? gst.taxableTotal : tap.pricePerPint;
-      const tax = gst ? gst.taxTotal : Number((tap.pricePerPint * prev.settings.taxRate).toFixed(2));
+      const subtotal = gst ? gst.taxableTotal : pourPrice.unitPrice;
+      const tax = gst ? gst.taxTotal : Number((pourPrice.unitPrice * prev.settings.taxRate).toFixed(2));
       const total = gst ? gst.grandTotal : Number((subtotal + tax).toFixed(2));
 
       const newInvoice: Invoice = {
@@ -791,6 +829,42 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const deleteRecipe = useCallback((id: string) => {
     // Old bills keep their own copy of the recipe numbers, so deleting is safe for history.
     setDb(prev => ({ ...prev, recipes: (prev.recipes ?? []).filter(r => r.id !== id) }));
+  }, []);
+
+  const saveHappyHour = useCallback((data: HappyHourInput): { ok: boolean; message: string } => {
+    const clean = {
+      name: data.name.trim(),
+      days: Array.from(new Set(data.days)).filter(d => d >= 0 && d <= 6).sort(),
+      start: data.start,
+      end: data.end,
+      discountType: data.discountType,
+      value: Number(data.value) || 0,
+      appliesTo: data.appliesTo,
+      itemIds: data.appliesTo === 'items' ? data.itemIds : [],
+      active: data.active,
+    };
+    const problem = validateRule(clean);
+    if (problem) return { ok: false, message: problem };
+    const list = db.happyHours ?? [];
+    const id = data.id ?? genId('hh');
+    if (list.some(r => r.id !== id && r.name.trim().toLowerCase() === clean.name.toLowerCase())) {
+      return { ok: false, message: 'A Happy Hour with this name already exists.' };
+    }
+    setDb(prev => {
+      const cur = prev.happyHours ?? [];
+      const exists = cur.some(r => r.id === id);
+      const rule: HappyHourRule = { ...clean, id, createdAt: new Date().toISOString() };
+      return {
+        ...prev,
+        happyHours: exists ? cur.map(r => (r.id === id ? { ...rule, createdAt: r.createdAt } : r)) : [...cur, rule],
+      };
+    });
+    return { ok: true, message: 'Happy Hour saved.' };
+  }, [db.happyHours]);
+
+  const deleteHappyHour = useCallback((id: string) => {
+    // Old bills keep their own copy of the happy hour name and rate, so history stays correct.
+    setDb(prev => ({ ...prev, happyHours: (prev.happyHours ?? []).filter(r => r.id !== id) }));
   }, []);
 
   const saveCustomer = useCallback((data: CustomerInput) => {
@@ -1061,7 +1135,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const value: StoreContextValue = {
     db, cart, currentView, modal, navigate, openModal, closeModal,
-    clearCart, addToCart, addRecipeToCart, saveRecipe, deleteRecipe, updateCartQty, setCartCustomer, cartCustomerId,
+    clearCart, addToCart, addRecipeToCart, saveRecipe, deleteRecipe, saveHappyHour, deleteHappyHour, updateCartQty, setCartCustomer, cartCustomerId,
     processCheckout, processTableCheckout, quickPour, saveCustomer, saveBeer, saveSupplier,
     saveExpense, deleteExpense, savePurchase, savePayment, voidInvoice, returnItems, applyDiscount,
     restoreData, loadSample, clearAll,
