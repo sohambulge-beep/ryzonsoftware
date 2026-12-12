@@ -131,6 +131,8 @@ function normalize(parsed: Partial<AppData>): AppData {
     invoices: parsed.invoices ?? [],
     payments: parsed.payments ?? [],
     expenses: parsed.expenses ?? [],
+    // Cocktail recipes: older saved data has none, so start with an empty list.
+    recipes: parsed.recipes ?? [],
   };
 }
 
