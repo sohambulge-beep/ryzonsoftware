@@ -9,9 +9,21 @@ import { readCachedGstSettings } from '@/lib/gst';
 import { CreditGuardBox } from '@/components/CreditGuardBox';
 import { checkCredit, creditBlockMessage } from '@/lib/creditLimit';
 import { tr } from '@/i18n/engine';
-import { maxServings, recipeIsValid } from '@/lib/cocktails';
+import { maxServings, recipeIsValid, recipeLineId } from '@/lib/cocktails';
+import { bestOffer, fmt12, liveRules } from '@/lib/happyHour';
 
 const CATEGORIES = ['all', 'IPA', 'Stout', 'Lager', 'Wheat'];
+
+/** Shows the normal price crossed out and the Happy Hour price next to it (only while an offer is live). */
+function PriceTag({ base, price }: { base: number; price?: number }) {
+  if (price === undefined) return <>{fmtMoney(base)}</>;
+  return (
+    <>
+      <span className="line-through text-zinc-500 mr-1 font-normal">{fmtMoney(base)}</span>
+      <span className="text-emerald-400">{fmtMoney(price)}</span>
+    </>
+  );
+}
 
 export function PosView() {
   const { db, cart, addToCart, addRecipeToCart, updateCartQty, clearCart, setCartCustomer, cartCustomerId, processCheckout, applyDiscount, openModal } = useStore();
@@ -23,6 +35,14 @@ export function PosView() {
   const [category, setCategory] = useState('all');
   // The grid shows beer taps (as before) or the cocktail recipes.
   const [menu, setMenu] = useState<'taps' | 'cocktails'>('taps');
+  // Re-check the clock every 30 seconds so Happy Hour prices switch on and off by themselves.
+  const [, setClockTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setClockTick(n => n + 1), 30000);
+    return () => clearInterval(t);
+  }, []);
+  const nowDate = new Date();
+  const liveOffers = liveRules(db.happyHours, nowDate);
 
   const filtered = useMemo(() => {
     return db.taps.filter(t => {
@@ -112,6 +132,12 @@ export function PosView() {
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Menu & Taps */}
       <div className="lg:col-span-7 space-y-4">
+        {liveOffers.length > 0 && (
+          <div className="text-xs rounded-lg px-3 py-2 border bg-emerald-950/40 border-emerald-800/60 text-emerald-300">
+            <i className="fa-solid fa-clock mr-1.5" />
+            <b>HAPPY HOUR LIVE:</b> {liveOffers.map(r => `${r.name} (till ${fmt12(r.end)})`).join(' • ')}
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-3 bg-zinc-900/70 p-3 rounded-xl border border-zinc-800">
           <div className="flex items-center gap-2 flex-1 min-w-[200px]">
             <i className="fa-solid fa-magnifying-glass text-zinc-400 text-sm pl-2" />
@@ -186,7 +212,9 @@ export function PosView() {
                       <p className="text-[10px] text-zinc-400">{r.ingredients.length} ingredients</p>
                     </div>
                     <div className="mt-3 pt-2 border-t border-zinc-800/80 flex items-center justify-between">
-                      <span className="text-xs font-bold font-mono text-amber-400">{fmtMoney(r.price)}</span>
+                      <span className="text-xs font-bold font-mono text-amber-400">
+                        <PriceTag base={r.price} price={bestOffer(db.happyHours, recipeLineId(r.id), r.price, nowDate)?.price} />
+                      </span>
                       <span className="text-[10px] font-bold px-2 py-1 rounded bg-zinc-800 text-zinc-300">
                         {isOut ? 'OUT OF STOCK' : '+ Add Drink'}
                       </span>
@@ -224,7 +252,9 @@ export function PosView() {
                   <p className="text-[10px] text-zinc-400">{t.brewery} &bull; {t.style} ({t.abv}%)</p>
                 </div>
                 <div className="mt-3 pt-2 border-t border-zinc-800/80 flex items-center justify-between">
-                  <span className="text-xs font-bold font-mono text-amber-400">{fmtMoney(t.pricePerPint)}</span>
+                  <span className="text-xs font-bold font-mono text-amber-400">
+                    <PriceTag base={t.pricePerPint} price={bestOffer(db.happyHours, t.id, t.pricePerPint, nowDate)?.price} />
+                  </span>
                   <span className={`text-[10px] font-bold px-2 py-1 rounded transition ${isOut ? '' : 'bg-zinc-800 group-hover:bg-amber-500 group-hover:text-zinc-950'} text-zinc-300`}>
                     {isOut ? 'TAPPED OUT' : '+ Add Pint'}
                   </span>
@@ -276,6 +306,11 @@ export function PosView() {
                 <div className="text-[10px] text-zinc-400 font-mono">
                   {item.recipeId ? `${fmtMoney(item.unitPrice)}/drink` : <>{fmtMoney(item.unitPrice)}/pt &bull; {item.litersTotal.toFixed(1)}L</>}
                 </div>
+                {item.originalUnitPrice !== undefined && (
+                  <div className="text-[10px] font-mono text-emerald-400">
+                    HAPPY HOUR <span className="line-through text-zinc-500">{fmtMoney(item.originalUnitPrice)}</span>
+                  </div>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <div className="flex items-center bg-zinc-900 border border-zinc-700 rounded-lg">
