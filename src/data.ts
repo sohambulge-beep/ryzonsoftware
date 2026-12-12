@@ -133,6 +133,8 @@ function normalize(parsed: Partial<AppData>): AppData {
     expenses: parsed.expenses ?? [],
     // Cocktail recipes: older saved data has none, so start with an empty list.
     recipes: parsed.recipes ?? [],
+    // Happy Hour offers: older saved data has none.
+    happyHours: parsed.happyHours ?? [],
   };
 }
 
