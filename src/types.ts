@@ -67,6 +67,10 @@ export interface InvoiceItem {
   litersTotal: number;
   costTotal: number;
   total: number;
+  /** Cocktail line only: the recipe this line was sold from. */
+  recipeId?: string;
+  /** Cocktail line only: litres of each ingredient that ONE drink uses (stock is cut from these). */
+  recipeIngredients?: { tapId: string; liters: number }[];
 }
 
 export interface Invoice {
@@ -162,6 +166,10 @@ export interface CartItem {
   litersTotal: number;
   costTotal: number;
   total: number;
+  /** Cocktail line only: the recipe this line was sold from. */
+  recipeId?: string;
+  /** Cocktail line only: litres of each ingredient that ONE drink uses (stock is cut from these). */
+  recipeIngredients?: { tapId: string; liters: number }[];
 }
 
 export interface KotItem {
@@ -206,6 +214,25 @@ export interface KotRecord {
   created_at: string;
 }
 
+/** One ingredient of a cocktail: an item from Stock and how many ml of it goes into ONE drink. */
+export interface RecipeIngredient {
+  tapId: string;
+  ml: number;
+}
+
+export interface Recipe {
+  id: string;
+  name: string;
+  /** Selling price of one drink (rupees). */
+  price: number;
+  /** Optional group such as "Classic", "Shots", "Mocktail". */
+  category?: string;
+  ingredients: RecipeIngredient[];
+  /** Inactive recipes stay saved but are hidden from the billing screen. */
+  active: boolean;
+  createdAt: string;
+}
+
 export interface AppData {
   settings: Settings;
   taps: Tap[];
@@ -215,12 +242,14 @@ export interface AppData {
   invoices: Invoice[];
   payments: Payment[];
   expenses: Expense[];
+  /** Cocktail recipes (optional so older saved data and backups still load). */
+  recipes?: Recipe[];
 }
 
 export type ViewId =
   | 'dashboard' | 'pos' | 'billing' | 'customers' | 'expenses'
   | 'inventory' | 'suppliers' | 'payments' | 'profitloss'
-  | 'reports' | 'backup' | 'owner' | 'insights' | 'settings' | 'staff' | 'gst' | 'tableskot' | 'excise' | 'bank' | 'export' | 'activity' | 'returns' | 'stockaudit';
+  | 'reports' | 'backup' | 'owner' | 'insights' | 'settings' | 'staff' | 'gst' | 'tableskot' | 'excise' | 'bank' | 'export' | 'activity' | 'returns' | 'stockaudit' | 'cocktails';
 
 export type ModalId =
   | 'purchase' | 'supplier' | 'payment' | 'customer' | 'beer'
