@@ -30,6 +30,7 @@ import { SalesReturnView } from "@/views/SalesReturnView";
 import { StockAuditView } from "@/views/StockAuditView";
 import { CocktailsView } from "@/views/CocktailsView";
 import { HappyHourView } from "@/views/HappyHourView";
+import { ComplimentaryView } from "@/views/ComplimentaryView";
 import { PlanProvider, usePlan, UpgradeDialog, LockedFeature, type FeatureId } from "@/lib/plan";
 import { CustomerModal } from "@/modals/CustomerModal";
 import { BeerModal } from "@/modals/BeerModal";
@@ -105,6 +106,7 @@ function AppContent() {
     stockaudit: <RoleGuard module="stockaudit"><StockAuditView /></RoleGuard>,
     cocktails: <RoleGuard module="cocktails"><CocktailsView /></RoleGuard>,
     happyhour: <RoleGuard module="happyhour"><HappyHourView /></RoleGuard>,
+    complimentary: <RoleGuard module="complimentary"><ComplimentaryView /></RoleGuard>,
   };
 
   const gate = VIEW_FEATURE[currentView];
