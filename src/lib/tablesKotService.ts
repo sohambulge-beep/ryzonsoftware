@@ -83,6 +83,52 @@ export async function settleOrder(orderId: string, tableId: string, invoiceId: s
   await updateTable(tableId, { status: "Free" });
 }
 
+/**
+ * Moves an open order to another table (the new table must be free).
+ * If any step fails, every step already done is undone, so the order never ends up on the wrong table.
+ */
+export async function moveOrder(
+  orderId: string,
+  fromTableId: string,
+  toTableId: string,
+  status: "Occupied" | "Bill Pending",
+): Promise<void> {
+  const { error } = await sb.from("table_orders").update({ table_id: toTableId }).eq("id", orderId);
+  if (error) throw new Error(error.message);
+  try {
+    await updateTable(toTableId, { status });
+    await updateTable(fromTableId, { status: "Free" });
+  } catch (e: any) {
+    await sb.from("table_orders").update({ table_id: fromTableId }).eq("id", orderId);
+    await sb.from("dining_tables").update({ status }).eq("id", fromTableId);
+    await sb.from("dining_tables").update({ status: "Free" }).eq("id", toTableId);
+    throw new Error(`Table move failed, nothing was changed. (${e?.message ?? "unknown error"})`);
+  }
+}
+
+/**
+ * Merges one order into another: the other table gets all the items, then the first order is closed and its
+ * table becomes free. If the second step fails, the first step is undone.
+ */
+export async function mergeOrders(args: {
+  sourceOrderId: string;
+  sourceTableId: string;
+  targetOrderId: string;
+  targetItemsBefore: KotItem[];
+  mergedItems: KotItem[];
+}): Promise<void> {
+  const { error } = await sb.from("table_orders").update({ items: args.mergedItems }).eq("id", args.targetOrderId);
+  if (error) throw new Error(error.message);
+  try {
+    await cancelOrder(args.sourceOrderId, args.sourceTableId);
+  } catch (e: any) {
+    await sb.from("table_orders").update({ items: args.targetItemsBefore }).eq("id", args.targetOrderId);
+    await sb.from("table_orders").update({ status: "Open" }).eq("id", args.sourceOrderId);
+    await sb.from("dining_tables").update({ status: "Occupied" }).eq("id", args.sourceTableId);
+    throw new Error(`Merge failed, nothing was changed. (${e?.message ?? "unknown error"})`);
+  }
+}
+
 // ---------- KOT ----------
 export async function fetchOrderKots(orderId: string): Promise<KotRecord[]> {
   const { data, error } = await sb.from("kot").select("*").eq("order_id", orderId).order("created_at");
