@@ -3,6 +3,7 @@ import { useStore } from '@/store';
 import { fmtMoney, fmtTime } from '@/utils';
 import type { DiningTable, TableOrder, KotItem, KotRecord } from '@/types';
 import { bestOffer, resolveLinePrice, withLinePrice } from '@/lib/happyHour';
+import { hasUnsentChanges, mergeKotItems, moveTargets } from '@/lib/tableMove';
 import * as svc from '@/lib/tablesKotService';
 import { TableFormModal } from '@/modals/TableFormModal';
 import { KotPrintModal } from '@/modals/KotPrintModal';
@@ -39,6 +40,8 @@ export function TablesKotView() {
   const [draft, setDraft] = useState<KotItem[]>([]);
   const [search, setSearch] = useState('');
   const [note, setNote] = useState('');
+  // Move / Merge panel
+  const [moveOpen, setMoveOpen] = useState(false);
 
   const [tableModal, setTableModal] = useState<{ open: boolean; table: DiningTable | null }>({ open: false, table: null });
   const [printKot, setPrintKot] = useState<KotRecord | null>(null);
@@ -249,6 +252,63 @@ export function TablesKotView() {
     }
   };
 
+  // ----- move / merge this table's order -----
+  const afterMove = async (dest: DiningTable) => {
+    setMoveOpen(false);
+    await loadTables();
+    await openTable(dest);
+  };
+
+  const moveTable = async (dest: DiningTable) => {
+    if (!order || !selected) return;
+    if (hasUnsentChanges(order.items, draft)) {
+      alert('Pehle "Send to Kitchen" dabao ya naye changes hata do, phir table badlo.');
+      return;
+    }
+    if (!confirm(`${selected.name} ka poora order ${dest.name} pe move karein? ${selected.name} Free ho jayega.`)) return;
+    setBusy(true);
+    try {
+      await svc.moveOrder(order.id, selected.id, dest.id, selected.status === 'Bill Pending' ? 'Bill Pending' : 'Occupied');
+      await afterMove(dest);
+    } catch (e: any) {
+      alert(e?.message ?? 'Table move failed');
+      await loadTables();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const mergeInto = async (dest: DiningTable) => {
+    if (!order || !selected) return;
+    if (hasUnsentChanges(order.items, draft)) {
+      alert('Pehle "Send to Kitchen" dabao ya naye changes hata do, phir tables merge karo.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const targetOrder = await svc.fetchOpenOrder(dest.id);
+      if (!targetOrder) {
+        alert(`${dest.name} pe koi open order nahi mila. Table list refresh karke dobara try karo.`);
+        await loadTables();
+        return;
+      }
+      if (!confirm(`${selected.name} ko ${dest.name} me merge karein? Saare items ${dest.name} ke bill me chale jayenge aur ${selected.name} Free ho jayega.`)) return;
+      await svc.mergeOrders({
+        sourceOrderId: order.id,
+        sourceTableId: selected.id,
+        targetOrderId: targetOrder.id,
+        targetItemsBefore: targetOrder.items,
+        mergedItems: mergeKotItems(targetOrder.items, order.items),
+      });
+      await afterMove(dest);
+    } catch (e: any) {
+      alert(e?.message ?? 'Merge failed');
+      await loadTables();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const settle = async (method: 'Cash' | 'Card') => {
     if (!order || !selected) return;
     if (draft.length === 0) {
@@ -438,8 +498,52 @@ export function TablesKotView() {
                   <div className="font-bold text-white">{selected.name}</div>
                   <div className="text-[11px] text-zinc-400 font-mono">Opened {fmtTime(order.opened_at)} • <span className={selected.status === 'Bill Pending' ? 'text-rose-400 font-bold' : 'text-amber-400 font-bold'}>{selected.status}</span></div>
                 </div>
-                <button onClick={cancelOrder} disabled={busy} className="text-[11px] text-red-400 hover:underline disabled:opacity-50">Cancel Order</button>
+                <div className="flex items-center gap-3">
+                  <button onClick={() => setMoveOpen(o => !o)} disabled={busy} className="text-[11px] text-amber-400 hover:underline disabled:opacity-50">Move / Merge</button>
+                  <button onClick={cancelOrder} disabled={busy} className="text-[11px] text-red-400 hover:underline disabled:opacity-50">Cancel Order</button>
+                </div>
               </div>
+
+              {moveOpen && (() => {
+                const { free, occupied } = moveTargets(tables, selected.id);
+                const canMerge = selected.status === 'Occupied';
+                return (
+                  <div className="p-3 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-3 text-xs">
+                    <div className="font-bold text-white">Move or merge {selected.name}</div>
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] uppercase tracking-wider text-zinc-400 font-mono">Move to a free table</div>
+                      {free.length === 0 ? (
+                        <div className="text-zinc-500 text-[11px]">No free table right now.</div>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {free.map(t => (
+                            <button key={t.id} onClick={() => moveTable(t)} disabled={busy} className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold">
+                              Move to {t.name}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] uppercase tracking-wider text-zinc-400 font-mono">Merge into a table that has an order</div>
+                      {!canMerge ? (
+                        <div className="text-zinc-500 text-[11px]">Bill is already generated for this table. Press back to order first to merge.</div>
+                      ) : occupied.length === 0 ? (
+                        <div className="text-zinc-500 text-[11px]">No other table has an open order.</div>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {occupied.map(t => (
+                            <button key={t.id} onClick={() => mergeInto(t)} disabled={busy} className="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold">
+                              Merge into {t.name}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-zinc-500">Items already sent to the kitchen are not sent again. Send new items to the kitchen first, then move or merge.</p>
+                  </div>
+                );
+              })()}
 
               {selected.status === 'Bill Pending' ? (
                 <>
