@@ -1,11 +1,12 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
-import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings, Recipe, RecipeIngredient, HappyHourRule } from './types';
+import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings, Recipe, RecipeIngredient, HappyHourRule, CompSettings } from './types';
 import { loadState, saveState, resetToSample, clearAllData, bootFromIdb } from './data';
 import { genId, genInvoiceNo, genReceiptNo, genPoNo, todayStr } from './utils';
 import { addVoidEntry, whoAmI } from './lib/voidLog';
 import { addReturnEntry, type ReturnLine } from './lib/salesReturnLog';
 import { applyDiscountToDb, type DiscountInput } from './lib/billDiscount';
 import { resolveLinePrice, withLinePrice, validateRule } from './lib/happyHour';
+import { buildComplimentaryInvoice, cartValue, checkComplimentary, getCompSettings, staffCompValueToday } from './lib/complimentary';
 import { applyRecipeStock, buildRecipeLine, isRecipeLineId, recipeIsValid, recipeLineId, ticketShortage } from './lib/cocktails';
 import {
   alwaysInterstate,
@@ -422,6 +423,8 @@ interface StoreContextValue {
   saveRecipe: (data: RecipeInput) => { ok: boolean; message: string };
   deleteRecipe: (id: string) => void;
   saveHappyHour: (data: HappyHourInput) => { ok: boolean; message: string };
+  processComplimentary: (input: { reason: string; guest?: string }, isOwner: boolean) => { ok: boolean; message: string; invoiceId?: string };
+  saveCompSettings: (patch: Partial<CompSettings>) => void;
   deleteHappyHour: (id: string) => void;
   updateCartQty: (beerId: string, delta: number) => void;
   setCartCustomer: (customerId: string) => void;
@@ -692,6 +695,55 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setCartCustomerId('');
     return invoiceId;
   }, [cart, cartCustomerId, db.customers, db.settings.taxRate]);
+
+  // Gives the current ticket away free (complimentary). Not a sale: no GST, nothing added to cash/card/tab.
+  const processComplimentary = useCallback(
+    (input: { reason: string; guest?: string }, isOwner: boolean): { ok: boolean; message: string; invoiceId?: string } => {
+      if (cart.length === 0) return { ok: false, message: 'Ticket is empty! Please add items first.' };
+      const check = checkComplimentary({
+        reason: input.reason,
+        value: cartValue(cart),
+        isOwner,
+        settings: getCompSettings(db),
+        staffGivenToday: staffCompValueToday(db.invoices),
+      });
+      if (!check.ok) return { ok: false, message: check.error };
+
+      const custObj = db.customers.find(c => c.id === cartCustomerId);
+      const invoice = buildComplimentaryInvoice({
+        id: genId('inv'),
+        invoiceNo: genInvoiceNo(),
+        cart,
+        customer: custObj,
+        reason: input.reason,
+        guest: input.guest,
+        by: whoAmI(),
+        byOwner: isOwner,
+      });
+      const lines = cart;
+      setDb(prev => ({
+        ...prev,
+        // Stock is cut exactly like a sale, so the stock numbers stay true.
+        taps: applyRecipeStock(
+          prev.taps.map(t => {
+            const item = lines.find(i => i.beerId === t.id);
+            return item ? { ...t, currentLiters: Math.max(0, t.currentLiters - item.litersTotal) } : t;
+          }),
+          lines,
+          'cut',
+        ),
+        invoices: [...prev.invoices, invoice],
+      }));
+      setCart([]);
+      setCartCustomerId('');
+      return { ok: true, message: 'Free drink bill saved.', invoiceId: invoice.id };
+    },
+    [cart, cartCustomerId, db.customers, db.invoices, db.compSettings],
+  );
+
+  const saveCompSettings = useCallback((patch: Partial<CompSettings>) => {
+    setDb(prev => ({ ...prev, compSettings: { ...getCompSettings(prev), ...patch } }));
+  }, []);
 
   const quickPour = useCallback((tapId: string) => {
     setDb(prev => {
@@ -1135,7 +1187,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const value: StoreContextValue = {
     db, cart, currentView, modal, navigate, openModal, closeModal,
-    clearCart, addToCart, addRecipeToCart, saveRecipe, deleteRecipe, saveHappyHour, deleteHappyHour, updateCartQty, setCartCustomer, cartCustomerId,
+    clearCart, addToCart, addRecipeToCart, saveRecipe, deleteRecipe, saveHappyHour, deleteHappyHour, processComplimentary, saveCompSettings, updateCartQty, setCartCustomer, cartCustomerId,
     processCheckout, processTableCheckout, quickPour, saveCustomer, saveBeer, saveSupplier,
     saveExpense, deleteExpense, savePurchase, savePayment, voidInvoice, returnItems, applyDiscount,
     restoreData, loadSample, clearAll,
