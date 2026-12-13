@@ -1,11 +1,12 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
-import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings, Recipe, RecipeIngredient, HappyHourRule, CompSettings } from './types';
+import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings, Recipe, RecipeIngredient, HappyHourRule, CompSettings, ItemCancel } from './types';
 import { loadState, saveState, resetToSample, clearAllData, bootFromIdb } from './data';
 import { genId, genInvoiceNo, genReceiptNo, genPoNo, todayStr } from './utils';
 import { addVoidEntry, whoAmI } from './lib/voidLog';
 import { addReturnEntry, type ReturnLine } from './lib/salesReturnLog';
 import { applyDiscountToDb, type DiscountInput } from './lib/billDiscount';
 import { resolveLinePrice, withLinePrice, validateRule } from './lib/happyHour';
+import { MAX_CANCELS } from './lib/itemCancels';
 import { buildComplimentaryInvoice, cartValue, checkComplimentary, getCompSettings, staffCompValueToday } from './lib/complimentary';
 import { applyRecipeStock, buildRecipeLine, isRecipeLineId, recipeIsValid, recipeLineId, ticketShortage } from './lib/cocktails';
 import {
@@ -425,6 +426,7 @@ interface StoreContextValue {
   saveHappyHour: (data: HappyHourInput) => { ok: boolean; message: string };
   processComplimentary: (input: { reason: string; guest?: string }, isOwner: boolean) => { ok: boolean; message: string; invoiceId?: string };
   saveCompSettings: (patch: Partial<CompSettings>) => void;
+  logItemCancels: (entries: ItemCancel[]) => void;
   deleteHappyHour: (id: string) => void;
   updateCartQty: (beerId: string, delta: number) => void;
   setCartCustomer: (customerId: string) => void;
@@ -743,6 +745,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const saveCompSettings = useCallback((patch: Partial<CompSettings>) => {
     setDb(prev => ({ ...prev, compSettings: { ...getCompSettings(prev), ...patch } }));
+  }, []);
+
+  // Writes the "removed after KOT" entries (reason + who) into the log. The oldest are dropped past the limit.
+  const logItemCancels = useCallback((entries: ItemCancel[]) => {
+    if (entries.length === 0) return;
+    setDb(prev => ({ ...prev, itemCancels: [...(prev.itemCancels ?? []), ...entries].slice(-MAX_CANCELS) }));
   }, []);
 
   const quickPour = useCallback((tapId: string) => {
@@ -1187,7 +1195,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const value: StoreContextValue = {
     db, cart, currentView, modal, navigate, openModal, closeModal,
-    clearCart, addToCart, addRecipeToCart, saveRecipe, deleteRecipe, saveHappyHour, deleteHappyHour, processComplimentary, saveCompSettings, updateCartQty, setCartCustomer, cartCustomerId,
+    clearCart, addToCart, addRecipeToCart, saveRecipe, deleteRecipe, saveHappyHour, deleteHappyHour, processComplimentary, saveCompSettings, logItemCancels, updateCartQty, setCartCustomer, cartCustomerId,
     processCheckout, processTableCheckout, quickPour, saveCustomer, saveBeer, saveSupplier,
     saveExpense, deleteExpense, savePurchase, savePayment, voidInvoice, returnItems, applyDiscount,
     restoreData, loadSample, clearAll,
