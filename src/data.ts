@@ -137,6 +137,8 @@ function normalize(parsed: Partial<AppData>): AppData {
     happyHours: parsed.happyHours ?? [],
     // Free-drink rules: older saved data has none (the defaults are used).
     compSettings: parsed.compSettings,
+    // Removed-after-KOT log: older saved data has none.
+    itemCancels: parsed.itemCancels ?? [],
   };
 }
 
