@@ -100,6 +100,28 @@ export interface Invoice {
   serviceCharge?: number;
   /** The percent that was used to work out the service charge. */
   serviceChargePct?: number;
+  /** Present only on a free-drink (complimentary) bill. */
+  complimentary?: ComplimentaryInfo;
+}
+
+/** Details of a free-drink bill: why, who gave it, what the items would have sold for and what they cost. */
+export interface ComplimentaryInfo {
+  reason: string;
+  guest?: string;
+  by: string;
+  /** True when the owner gave it (the staff limits do not apply to the owner). */
+  byOwner: boolean;
+  value: number;
+  cost: number;
+}
+
+/** The owner's rules for free drinks given by staff. */
+export interface CompSettings {
+  staffAllowed: boolean;
+  /** Most a staff member can give in one bill (selling value, rupees). 0 = no limit. */
+  staffMaxPerBill: number;
+  /** Most that staff can give in one day (selling value, rupees). 0 = no limit. */
+  staffDailyCap: number;
 }
 
 export interface InvoiceGstLine {
@@ -274,12 +296,14 @@ export interface AppData {
   recipes?: Recipe[];
   /** Happy Hour offers (optional so older saved data and backups still load). */
   happyHours?: HappyHourRule[];
+  /** Rules for free drinks given by staff (optional so older saved data and backups still load). */
+  compSettings?: CompSettings;
 }
 
 export type ViewId =
   | 'dashboard' | 'pos' | 'billing' | 'customers' | 'expenses'
   | 'inventory' | 'suppliers' | 'payments' | 'profitloss'
-  | 'reports' | 'backup' | 'owner' | 'insights' | 'settings' | 'staff' | 'gst' | 'tableskot' | 'excise' | 'bank' | 'export' | 'activity' | 'returns' | 'stockaudit' | 'cocktails' | 'happyhour';
+  | 'reports' | 'backup' | 'owner' | 'insights' | 'settings' | 'staff' | 'gst' | 'tableskot' | 'excise' | 'bank' | 'export' | 'activity' | 'returns' | 'stockaudit' | 'cocktails' | 'happyhour' | 'complimentary';
 
 export type ModalId =
   | 'purchase' | 'supplier' | 'payment' | 'customer' | 'beer'
