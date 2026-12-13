@@ -135,6 +135,8 @@ function normalize(parsed: Partial<AppData>): AppData {
     recipes: parsed.recipes ?? [],
     // Happy Hour offers: older saved data has none.
     happyHours: parsed.happyHours ?? [],
+    // Free-drink rules: older saved data has none (the defaults are used).
+    compSettings: parsed.compSettings,
   };
 }
 
