@@ -4,6 +4,9 @@ import { fmtMoney, fmtTime } from '@/utils';
 import type { DiningTable, TableOrder, KotItem, KotRecord } from '@/types';
 import { bestOffer, resolveLinePrice, withLinePrice } from '@/lib/happyHour';
 import { hasUnsentChanges, mergeKotItems, moveTargets } from '@/lib/tableMove';
+import { CANCEL_REASONS, buildCancelEntries, reasonOk, removedItems } from '@/lib/itemCancels';
+import { whoAmI } from '@/lib/voidLog';
+import { genId } from '@/utils';
 import * as svc from '@/lib/tablesKotService';
 import { TableFormModal } from '@/modals/TableFormModal';
 import { KotPrintModal } from '@/modals/KotPrintModal';
@@ -26,7 +29,7 @@ const STATUS_BADGE: Record<string, string> = {
 };
 
 export function TablesKotView() {
-  const { db, processTableCheckout, applyDiscount, openModal } = useStore();
+  const { db, processTableCheckout, applyDiscount, openModal, logItemCancels } = useStore();
   const { isOwner } = useOwnerAccess();
 
   const [tables, setTables] = useState<DiningTable[]>([]);
@@ -42,6 +45,10 @@ export function TablesKotView() {
   const [note, setNote] = useState('');
   // Move / Merge panel
   const [moveOpen, setMoveOpen] = useState(false);
+  // Reason asked when items that were already sent to the kitchen are removed
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelOther, setCancelOther] = useState('');
+  const [cancelError, setCancelError] = useState('');
 
   const [tableModal, setTableModal] = useState<{ open: boolean; table: DiningTable | null }>({ open: false, table: null });
   const [printKot, setPrintKot] = useState<KotRecord | null>(null);
@@ -183,10 +190,19 @@ export function TablesKotView() {
     }
   };
 
+  // Items already sent to the kitchen that are being removed now (these need a reason).
+  const removedNow = order ? removedItems(order.items, draft) : [];
+
   const sendToKitchen = async () => {
     if (!order || !selected) return;
     if (draft.length === 0) {
       alert('Pehle menu se items add karo!');
+      return;
+    }
+    // Removing a sent item needs a reason, so the owner can see who removes what.
+    const reason = cancelReason === 'Other' ? cancelOther : cancelReason;
+    if (removedNow.length > 0 && !reasonOk(reason)) {
+      setCancelError(cancelReason ? 'Please write the reason (at least 3 letters).' : 'Please choose why the items are being removed.');
       return;
     }
     setBusy(true);
@@ -198,6 +214,13 @@ export function TablesKotView() {
         finalItems: draft,
         note,
       });
+      // The kitchen order went through, so write down what was removed, why, and by whom.
+      if (removedNow.length > 0) {
+        logItemCancels(buildCancelEntries({ removed: removedNow, table: selected.name, reason, by: whoAmI(), newId: () => genId('can') }));
+      }
+      setCancelReason('');
+      setCancelOther('');
+      setCancelError('');
       setOrder({ ...order, items: draft.map(i => ({ ...i })) });
       setKots(prev => [...prev, kot]);
       setPrintKot(kot);
@@ -651,6 +674,40 @@ export function TablesKotView() {
                     <span>Subtotal <span className="text-zinc-500">+ tax {(db.settings.taxRate * 100).toFixed(1)}%</span></span>
                     <span className="font-mono text-zinc-200">{fmtMoney(total)}</span>
                   </div>
+
+                  {removedNow.length > 0 && (
+                    <div className="p-3 rounded-xl bg-zinc-950/70 border border-orange-900/60 space-y-2">
+                      <div className="text-[11px] text-orange-300 font-semibold">
+                        Removing: {removedNow.map(i => `${i.qty} x ${i.beerName}`).join(', ')}. Why?
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[...CANCEL_REASONS, 'Other'].map(r => (
+                          <button
+                            key={r}
+                            type="button"
+                            onClick={() => {
+                              setCancelReason(r);
+                              setCancelError('');
+                            }}
+                            className={`px-2.5 py-1 text-[11px] rounded font-semibold ${
+                              cancelReason === r ? 'bg-orange-500 text-zinc-950' : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300'
+                            }`}
+                          >
+                            {r}
+                          </button>
+                        ))}
+                      </div>
+                      {cancelReason === 'Other' && (
+                        <input
+                          value={cancelOther}
+                          onChange={e => setCancelOther(e.target.value)}
+                          placeholder="Write the reason"
+                          className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-200 outline-none focus:border-orange-500"
+                        />
+                      )}
+                      {cancelError && <div className="text-[11px] text-red-300">{cancelError}</div>}
+                    </div>
+                  )}
 
                   <button onClick={sendToKitchen} disabled={busy || draft.length === 0} className="w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-bold py-2.5 rounded-lg text-sm transition">
                     <i className="fa-solid fa-kitchen-set mr-2" />Send to Kitchen (KOT)
