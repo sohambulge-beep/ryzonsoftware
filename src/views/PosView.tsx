@@ -11,6 +11,7 @@ import { checkCredit, creditBlockMessage } from '@/lib/creditLimit';
 import { tr } from '@/i18n/engine';
 import { maxServings, recipeIsValid, recipeLineId } from '@/lib/cocktails';
 import { bestOffer, fmt12, liveRules } from '@/lib/happyHour';
+import { COMP_REASONS, cartCost, cartValue } from '@/lib/complimentary';
 
 const CATEGORIES = ['all', 'IPA', 'Stout', 'Lager', 'Wheat'];
 
@@ -26,7 +27,7 @@ function PriceTag({ base, price }: { base: number; price?: number }) {
 }
 
 export function PosView() {
-  const { db, cart, addToCart, addRecipeToCart, updateCartQty, clearCart, setCartCustomer, cartCustomerId, processCheckout, applyDiscount, openModal } = useStore();
+  const { db, cart, addToCart, addRecipeToCart, updateCartQty, clearCart, setCartCustomer, cartCustomerId, processCheckout, applyDiscount, openModal, processComplimentary } = useStore();
   const { isOwner } = useOwnerAccess();
   const [discount, setDiscount] = useState<DiscountInput | null>(null);
   const [serviceCharge, setServiceCharge] = useState<number | null>(null);
@@ -82,6 +83,35 @@ export function PosView() {
   useEffect(() => {
     if (cart.length === 0) resetDiscount();
   }, [cart.length]);
+
+  // ----- Free Drink (complimentary) -----
+  const [freeOpen, setFreeOpen] = useState(false);
+  const [freeReason, setFreeReason] = useState('');
+  const [freeOther, setFreeOther] = useState('');
+  const [freeGuest, setFreeGuest] = useState('');
+  const [freeError, setFreeError] = useState('');
+  useEffect(() => {
+    if (cart.length === 0) {
+      setFreeOpen(false);
+      setFreeError('');
+    }
+  }, [cart.length]);
+
+  const giveFree = () => {
+    const reason = freeReason === 'Other' ? freeOther : freeReason;
+    const res = processComplimentary({ reason, guest: freeGuest }, isOwner);
+    if (!res.ok) {
+      setFreeError(res.message);
+      return;
+    }
+    setFreeOpen(false);
+    setFreeReason('');
+    setFreeOther('');
+    setFreeGuest('');
+    setFreeError('');
+    resetDiscount();
+    if (res.invoiceId) openModal('invoiceView', res.invoiceId);
+  };
 
   const checkout = (method: 'Cash' | 'Card' | 'Tab') => {
     if (!gstOn) {
@@ -377,6 +407,67 @@ export function PosView() {
               <i className="fa-solid fa-file-invoice-dollar" /> Put on Tab
             </button>
           </div>
+          {cart.length > 0 && (
+            <div className="pt-1 space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setFreeOpen(o => !o);
+                  setFreeError('');
+                }}
+                className="w-full text-[11px] text-rose-300 hover:text-rose-200 py-1.5 rounded-lg border border-dashed border-rose-500/40 hover:border-rose-400/70 transition"
+              >
+                <i className="fa-solid fa-gift mr-1.5" /> Free Drink (Complimentary)
+              </button>
+              {freeOpen && (
+                <div className="p-3 rounded-xl bg-zinc-950/70 border border-rose-900/50 space-y-2.5">
+                  <div className="text-[10px] uppercase tracking-wider text-zinc-400 font-mono">Why is it free?</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[...COMP_REASONS, 'Other'].map(r => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => setFreeReason(r)}
+                        className={`px-2.5 py-1 text-[11px] rounded font-semibold ${
+                          freeReason === r ? 'bg-rose-500 text-white' : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300'
+                        }`}
+                      >
+                        {r}
+                      </button>
+                    ))}
+                  </div>
+                  {freeReason === 'Other' && (
+                    <input
+                      value={freeOther}
+                      onChange={e => setFreeOther(e.target.value)}
+                      placeholder="Write the reason"
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-200 outline-none focus:border-rose-500"
+                    />
+                  )}
+                  <input
+                    value={freeGuest}
+                    onChange={e => setFreeGuest(e.target.value)}
+                    placeholder="Guest name (optional)"
+                    className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-200 outline-none focus:border-rose-500"
+                  />
+                  <div className="text-[11px] text-zinc-400">
+                    Worth <b className="text-white font-mono">{fmtMoney(cartValue(cart))}</b> • Cost to you{' '}
+                    <b className="text-white font-mono">{fmtMoney(cartCost(cart))}</b> • Bill will be{' '}
+                    <b className="text-emerald-400 font-mono">{fmtMoney(0)}</b>
+                  </div>
+                  {freeError && <div className="text-[11px] text-red-300">{freeError}</div>}
+                  <button
+                    type="button"
+                    onClick={giveFree}
+                    disabled={!freeReason}
+                    className="w-full bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-semibold py-2 rounded-lg text-xs transition"
+                  >
+                    Give Free
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>
