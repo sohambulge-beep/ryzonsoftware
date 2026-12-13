@@ -1,9 +1,45 @@
+import { useState } from 'react';
 import { useStore } from '@/store';
 import { fmtMoney, todayStr } from '@/utils';
+import { SUMMARY_RANGES, computeSummary, summaryMessage, whatsappLink, type SummaryRange } from '@/lib/dailySummary';
+import { readVoidLog } from '@/lib/voidLog';
+
+const OWNER_WA_KEY = 'pt_owner_whatsapp';
+
+function readSavedNumber(): string {
+  try {
+    return localStorage.getItem(OWNER_WA_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
 
 export function OwnerDashboardView() {
   const { db, navigate } = useStore();
   const today = todayStr();
+
+  // ----- Daily summary on WhatsApp -----
+  const [sumRange, setSumRange] = useState<SummaryRange>('today');
+  const [waNumber, setWaNumber] = useState(readSavedNumber);
+  const [copied, setCopied] = useState(false);
+  const summaryText = summaryMessage(db.settings.barName, computeSummary(db, readVoidLog(), sumRange));
+  const saveNumber = (v: string) => {
+    setWaNumber(v);
+    try {
+      localStorage.setItem(OWNER_WA_KEY, v);
+    } catch {
+      /* the number is simply not remembered */
+    }
+  };
+  const copySummary = async () => {
+    try {
+      await navigator.clipboard.writeText(summaryText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      alert('Copy did not work on this device. Use the WhatsApp button instead.');
+    }
+  };
 
   // Today's Sales
   const todayInvoices = db.invoices.filter(i => (i.timestamp || '').startsWith(today));
@@ -106,6 +142,52 @@ export function OwnerDashboardView() {
             <h2 className="text-xl font-bold text-white">Owner Dashboard</h2>
             <p className="text-xs text-zinc-400">One-glance business summary for {db.settings.barName}</p>
           </div>
+        </div>
+      </div>
+
+      {/* Daily summary on WhatsApp */}
+      <div className="bg-zinc-900/70 border border-zinc-800 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-bold text-white text-sm">
+            <i className="fa-brands fa-whatsapp text-emerald-400 mr-1.5" />
+            Daily summary on WhatsApp
+          </h3>
+          <div className="flex gap-1.5">
+            {SUMMARY_RANGES.map(r => (
+              <button
+                key={r.id}
+                onClick={() => setSumRange(r.id)}
+                className={`px-2.5 py-1 text-xs rounded font-bold ${
+                  sumRange === r.id ? 'bg-amber-500 text-zinc-950' : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300'
+                }`}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <pre className="text-[11px] leading-relaxed text-zinc-300 bg-zinc-950/70 border border-zinc-800 rounded-lg p-3 whitespace-pre-wrap font-sans">
+          {summaryText}
+        </pre>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            value={waNumber}
+            onChange={e => saveNumber(e.target.value)}
+            placeholder="Owner WhatsApp number (optional)"
+            inputMode="tel"
+            className="flex-1 min-w-[200px] bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-200 outline-none focus:border-emerald-500"
+          />
+          <a
+            href={whatsappLink(summaryText, waNumber)}
+            target="_blank"
+            rel="noreferrer"
+            className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-4 py-2 rounded-lg"
+          >
+            Send on WhatsApp
+          </a>
+          <button onClick={copySummary} className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs px-4 py-2 rounded-lg">
+            {copied ? 'Copied' : 'Copy'}
+          </button>
         </div>
       </div>
 
