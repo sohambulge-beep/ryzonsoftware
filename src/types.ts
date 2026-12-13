@@ -115,6 +115,19 @@ export interface ComplimentaryInfo {
   cost: number;
 }
 
+/** One item removed from a table after the kitchen order was sent, with the reason and who removed it. */
+export interface ItemCancel {
+  id: string;
+  at: string;
+  table: string;
+  item: string;
+  qty: number;
+  /** Selling value of what was removed (rupees). */
+  value: number;
+  reason: string;
+  by: string;
+}
+
 /** The owner's rules for free drinks given by staff. */
 export interface CompSettings {
   staffAllowed: boolean;
@@ -298,12 +311,14 @@ export interface AppData {
   happyHours?: HappyHourRule[];
   /** Rules for free drinks given by staff (optional so older saved data and backups still load). */
   compSettings?: CompSettings;
+  /** Items removed after the kitchen order was sent (optional so older saved data and backups still load). */
+  itemCancels?: ItemCancel[];
 }
 
 export type ViewId =
   | 'dashboard' | 'pos' | 'billing' | 'customers' | 'expenses'
   | 'inventory' | 'suppliers' | 'payments' | 'profitloss'
-  | 'reports' | 'backup' | 'owner' | 'insights' | 'settings' | 'staff' | 'gst' | 'tableskot' | 'excise' | 'bank' | 'export' | 'activity' | 'returns' | 'stockaudit' | 'cocktails' | 'happyhour' | 'complimentary';
+  | 'reports' | 'backup' | 'owner' | 'insights' | 'settings' | 'staff' | 'gst' | 'tableskot' | 'excise' | 'bank' | 'export' | 'activity' | 'returns' | 'stockaudit' | 'cocktails' | 'happyhour' | 'complimentary' | 'cancels';
 
 export type ModalId =
   | 'purchase' | 'supplier' | 'payment' | 'customer' | 'beer'
