@@ -45,6 +45,21 @@ export interface Customer {
   billingAddress?: string;
   stateName?: string;
   stateCode?: string;
+  /** Written when the customer agreed that their name/phone/email is saved (older customers have none). */
+  consent?: ConsentRecord;
+}
+
+/** When the customer agreed to the data being saved, and which staff member wrote it down. */
+export interface ConsentRecord {
+  at: string;
+  by: string;
+}
+
+/** Who a customer can contact about their data (shown on the privacy notice). */
+export interface PrivacyContact {
+  name: string;
+  email: string;
+  phone: string;
 }
 
 export interface Purchase {
@@ -313,12 +328,14 @@ export interface AppData {
   compSettings?: CompSettings;
   /** Items removed after the kitchen order was sent (optional so older saved data and backups still load). */
   itemCancels?: ItemCancel[];
+  /** Contact shown on the privacy notice (optional so older saved data and backups still load). */
+  privacyContact?: PrivacyContact;
 }
 
 export type ViewId =
   | 'dashboard' | 'pos' | 'billing' | 'customers' | 'expenses'
   | 'inventory' | 'suppliers' | 'payments' | 'profitloss'
-  | 'reports' | 'backup' | 'owner' | 'insights' | 'settings' | 'staff' | 'gst' | 'tableskot' | 'excise' | 'bank' | 'export' | 'activity' | 'returns' | 'stockaudit' | 'cocktails' | 'happyhour' | 'complimentary' | 'cancels';
+  | 'reports' | 'backup' | 'owner' | 'insights' | 'settings' | 'staff' | 'gst' | 'tableskot' | 'excise' | 'bank' | 'export' | 'activity' | 'returns' | 'stockaudit' | 'cocktails' | 'happyhour' | 'complimentary' | 'cancels' | 'privacy';
 
 export type ModalId =
   | 'purchase' | 'supplier' | 'payment' | 'customer' | 'beer'
