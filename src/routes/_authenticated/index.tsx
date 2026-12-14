@@ -32,6 +32,7 @@ import { CocktailsView } from "@/views/CocktailsView";
 import { HappyHourView } from "@/views/HappyHourView";
 import { ComplimentaryView } from "@/views/ComplimentaryView";
 import { CancelledItemsView } from "@/views/CancelledItemsView";
+import { PrivacyView } from "@/views/PrivacyView";
 import { PlanProvider, usePlan, UpgradeDialog, LockedFeature, type FeatureId } from "@/lib/plan";
 import { CustomerModal } from "@/modals/CustomerModal";
 import { BeerModal } from "@/modals/BeerModal";
@@ -109,6 +110,7 @@ function AppContent() {
     happyhour: <RoleGuard module="happyhour"><HappyHourView /></RoleGuard>,
     complimentary: <RoleGuard module="complimentary"><ComplimentaryView /></RoleGuard>,
     cancels: <RoleGuard module="cancels"><CancelledItemsView /></RoleGuard>,
+    privacy: <RoleGuard module="privacy"><PrivacyView /></RoleGuard>,
   };
 
   const gate = VIEW_FEATURE[currentView];
