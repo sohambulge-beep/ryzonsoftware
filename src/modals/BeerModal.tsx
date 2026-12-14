@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Modal } from '@/components/Modal';
 import { useStore } from '@/store';
 import { GST_RATES, readCachedGstSettings } from '@/lib/gst';
@@ -21,6 +21,24 @@ export function BeerModal() {
   const [gstDefaults] = useState(() => readCachedGstSettings());
   const [hsnCode, setHsnCode] = useState(existing?.hsnCode ?? '');
   const [gstRate, setGstRate] = useState<number | ''>(existing?.gstRate ?? '');
+
+  // Every time the form is opened, start from the right item (or a blank form).
+  // Before this, the form kept the last item's values, and Edit could show a different item's numbers.
+  useEffect(() => {
+    if (!open) return;
+    setName(existing?.name ?? '');
+    setTapNumber(existing?.tapNumber ?? 1);
+    setBrewery(existing?.brewery ?? '');
+    setStyle(existing?.style ?? '');
+    setAbv(existing?.abv ?? 6.5);
+    setStock(existing?.currentLiters ?? 50);
+    setCapacity(existing?.capacityLiters ?? 50);
+    setCostL(existing?.costPerLiter ?? 3.5);
+    setPriceP(existing?.pricePerPint ?? 8);
+    setHsnCode(existing?.hsnCode ?? '');
+    setGstRate(existing?.gstRate ?? '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editId]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
