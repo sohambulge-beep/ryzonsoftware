@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Modal } from '@/components/Modal';
 import { useStore } from '@/store';
 import { CUSTOMER_TYPES, type CustomerType } from '@/lib/gst';
+import { consentProblem } from '@/lib/privacy';
 
 export function CustomerModal() {
   const { modal, closeModal, saveCustomer, db } = useStore();
@@ -22,10 +23,37 @@ export function CustomerModal() {
   const [billingAddress, setBillingAddress] = useState(existing?.billingAddress ?? '');
   const [stateName, setStateName] = useState(existing?.stateName ?? '');
   const [stateCode, setStateCode] = useState(existing?.stateCode ?? '');
+  // Privacy: the customer must agree before their phone/email is saved
+  const [consent, setConsent] = useState(!!existing?.consent);
+  const [consentError, setConsentError] = useState('');
+
+  // Every time the form is opened, start from the right customer (or a blank form).
+  // Before this, the form kept the last customer's values, and Edit could show someone else's details.
+  useEffect(() => {
+    if (!open) return;
+    setName(existing?.name ?? '');
+    setPhone(existing?.phone ?? '');
+    setEmail(existing?.email ?? '');
+    setLimit(existing?.tabLimit ?? 200);
+    setCustomerType((existing?.customerType as CustomerType | undefined) ?? (existing?.gstin ? 'B2B' : 'B2C'));
+    setGstin(existing?.gstin ?? '');
+    setLegalName(existing?.legalName ?? '');
+    setBillingAddress(existing?.billingAddress ?? '');
+    setStateName(existing?.stateName ?? '');
+    setStateCode(existing?.stateCode ?? '');
+    setConsent(!!existing?.consent);
+    setConsentError('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editId]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    const problem = consentProblem({ phone, email }, existing, consent);
+    if (problem) {
+      setConsentError(problem);
+      return;
+    }
     saveCustomer({
       id: editId,
       name: name.trim(),
@@ -38,6 +66,7 @@ export function CustomerModal() {
       billingAddress: billingAddress.trim(),
       stateName: stateName.trim(),
       stateCode: (stateCode || gstin.slice(0, 2)).trim(),
+      consent,
     });
     closeModal();
   };
@@ -65,6 +94,27 @@ export function CustomerModal() {
         <div>
           <label className={labelClass}>Email Address</label>
           <input type="email" value={email} onChange={e => setEmail(e.target.value)} className={inputClass} placeholder="john@example.com" />
+        </div>
+        <div className="rounded-lg border border-zinc-800 bg-zinc-950/50 p-3 space-y-1.5">
+          {existing?.consent ? (
+            <p className="text-[11px] text-emerald-400">
+              <i className="fa-solid fa-circle-check mr-1" /> Customer agreed on {new Date(existing.consent.at).toLocaleDateString('en-IN')}
+            </p>
+          ) : (
+            <label className="flex items-start gap-2 text-xs text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={consent}
+                onChange={e => {
+                  setConsent(e.target.checked);
+                  setConsentError('');
+                }}
+              />
+              <span>Customer agrees that we save their name, phone and email for billing, udhaar and offers.</span>
+            </label>
+          )}
+          {consentError && <p className="text-[11px] text-red-300">{consentError}</p>}
         </div>
         <div className="pt-2 border-t border-zinc-800 space-y-3">
           <p className="text-[0.65rem] uppercase tracking-wider text-emerald-400 font-semibold font-mono">GST Billing Details (optional)</p>
