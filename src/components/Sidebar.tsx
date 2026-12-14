@@ -37,6 +37,7 @@ const NAV_ITEMS: {
       { id: 'happyhour', label: 'Happy Hour', icon: 'fa-solid fa-clock', iconClass: 'text-emerald-400' },
       { id: 'complimentary', label: 'Free Drinks', icon: 'fa-solid fa-gift', iconClass: 'text-rose-400' },
       { id: 'cancels', label: 'Cancelled Items', icon: 'fa-solid fa-ban', iconClass: 'text-orange-400' },
+      { id: 'privacy', label: 'Privacy & Consent', icon: 'fa-solid fa-user-shield', iconClass: 'text-sky-400' },
       { id: 'tableskot', label: 'Tables & KOT', icon: 'fa-solid fa-chair', iconClass: 'text-amber-400' },
       { id: 'excise', label: 'Excise', icon: 'fa-solid fa-wine-bottle', iconClass: 'text-amber-400' },
       { id: 'bank', label: 'Bank', icon: 'fa-solid fa-building-columns', iconClass: 'text-emerald-400' },
