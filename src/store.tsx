@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
-import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings, Recipe, RecipeIngredient, HappyHourRule, CompSettings, ItemCancel } from './types';
+import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings, Recipe, RecipeIngredient, HappyHourRule, CompSettings, ItemCancel, PrivacyContact } from './types';
 import { loadState, saveState, resetToSample, clearAllData, bootFromIdb } from './data';
 import { genId, genInvoiceNo, genReceiptNo, genPoNo, todayStr } from './utils';
 import { addVoidEntry, whoAmI } from './lib/voidLog';
@@ -7,6 +7,7 @@ import { addReturnEntry, type ReturnLine } from './lib/salesReturnLog';
 import { applyDiscountToDb, type DiscountInput } from './lib/billDiscount';
 import { resolveLinePrice, withLinePrice, validateRule } from './lib/happyHour';
 import { MAX_CANCELS } from './lib/itemCancels';
+import { eraseCustomer } from './lib/privacy';
 import { buildComplimentaryInvoice, cartValue, checkComplimentary, getCompSettings, staffCompValueToday } from './lib/complimentary';
 import { applyRecipeStock, buildRecipeLine, isRecipeLineId, recipeIsValid, recipeLineId, ticketShortage } from './lib/cocktails';
 import {
@@ -33,6 +34,8 @@ export interface CustomerInput {
   billingAddress?: string;
   stateName?: string;
   stateCode?: string;
+  /** True when the customer agreed that their details are saved. */
+  consent?: boolean;
 }
 
 export interface RecipeInput {
@@ -427,6 +430,9 @@ interface StoreContextValue {
   processComplimentary: (input: { reason: string; guest?: string }, isOwner: boolean) => { ok: boolean; message: string; invoiceId?: string };
   saveCompSettings: (patch: Partial<CompSettings>) => void;
   logItemCancels: (entries: ItemCancel[]) => void;
+  recordCustomerConsent: (id: string) => void;
+  deleteCustomerData: (id: string) => { ok: boolean; message: string };
+  savePrivacyContact: (patch: Partial<PrivacyContact>) => void;
   deleteHappyHour: (id: string) => void;
   updateCartQty: (beerId: string, delta: number) => void;
   setCartCustomer: (customerId: string) => void;
@@ -753,6 +759,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setDb(prev => ({ ...prev, itemCancels: [...(prev.itemCancels ?? []), ...entries].slice(-MAX_CANCELS) }));
   }, []);
 
+  // The owner writes down that a customer agreed (for customers saved before the consent box existed).
+  const recordCustomerConsent = useCallback((id: string) => {
+    const stamp = { at: new Date().toISOString(), by: whoAmI() };
+    setDb(prev => ({ ...prev, customers: prev.customers.map(c => (c.id === id && !c.consent ? { ...c, consent: stamp } : c)) }));
+  }, []);
+
+  // Removes the customer and the personal details on their old bills and receipts (money records stay).
+  const deleteCustomerData = useCallback(
+    (id: string): { ok: boolean; message: string } => {
+      const res = eraseCustomer(db, id);
+      if (!res.ok) return { ok: false, message: res.error };
+      setDb(prev => {
+        const again = eraseCustomer(prev, id);
+        return again.ok ? again.db : prev;
+      });
+      if (cartCustomerId === id) setCartCustomerId('');
+      const kept = res.keptTaxBills > 0 ? ` ${res.keptTaxBills} GST tax bill(s) keep the buyer details as the law needs.` : '';
+      return { ok: true, message: `Customer deleted. ${res.bills} bill(s) and ${res.payments} receipt(s) cleaned.${kept}` };
+    },
+    [db, cartCustomerId],
+  );
+
+  const savePrivacyContact = useCallback((patch: Partial<PrivacyContact>) => {
+    setDb(prev => ({ ...prev, privacyContact: { name: '', email: '', phone: '', ...prev.privacyContact, ...patch } }));
+  }, []);
+
   const quickPour = useCallback((tapId: string) => {
     setDb(prev => {
       const tap = prev.taps.find(t => t.id === tapId);
@@ -941,7 +973,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return {
           ...prev,
           customers: prev.customers.map(c =>
-            c.id === data.id ? { ...c, name: data.name, phone: data.phone, email: data.email, tabLimit: data.tabLimit, ...gstFields } : c
+            c.id === data.id
+              ? { ...c, name: data.name, phone: data.phone, email: data.email, tabLimit: data.tabLimit, ...gstFields, ...(!c.consent && data.consent ? { consent: { at: new Date().toISOString(), by: whoAmI() } } : {}) }
+              : c
           ),
         };
       }
@@ -954,6 +988,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         currentBalance: 0,
         totalSpent: 0,
         ...gstFields,
+        ...(data.consent ? { consent: { at: new Date().toISOString(), by: whoAmI() } } : {}),
       };
       return { ...prev, customers: [...prev.customers, newCustomer] };
     });
@@ -1195,7 +1230,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const value: StoreContextValue = {
     db, cart, currentView, modal, navigate, openModal, closeModal,
-    clearCart, addToCart, addRecipeToCart, saveRecipe, deleteRecipe, saveHappyHour, deleteHappyHour, processComplimentary, saveCompSettings, logItemCancels, updateCartQty, setCartCustomer, cartCustomerId,
+    clearCart, addToCart, addRecipeToCart, saveRecipe, deleteRecipe, saveHappyHour, deleteHappyHour, processComplimentary, saveCompSettings, logItemCancels, recordCustomerConsent, deleteCustomerData, savePrivacyContact, updateCartQty, setCartCustomer, cartCustomerId,
     processCheckout, processTableCheckout, quickPour, saveCustomer, saveBeer, saveSupplier,
     saveExpense, deleteExpense, savePurchase, savePayment, voidInvoice, returnItems, applyDiscount,
     restoreData, loadSample, clearAll,
