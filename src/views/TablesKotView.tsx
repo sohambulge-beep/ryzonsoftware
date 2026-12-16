@@ -4,6 +4,7 @@ import { fmtMoney, fmtTime } from '@/utils';
 import type { DiningTable, TableOrder, KotItem, KotRecord } from '@/types';
 import { bestOffer, resolveLinePrice, withLinePrice } from '@/lib/happyHour';
 import { hasUnsentChanges, mergeKotItems, moveTargets } from '@/lib/tableMove';
+import { isMenuLineId, menuItemFor, menuLineId, menuShortage } from '@/lib/menuItems';
 import { CANCEL_REASONS, buildCancelEntries, reasonOk, removedItems } from '@/lib/itemCancels';
 import { whoAmI } from '@/lib/voidLog';
 import { genId } from '@/utils';
@@ -133,9 +134,46 @@ export function TablesKotView() {
     });
   };
 
+  // Food / menu items: counted in pieces, priced by the piece.
+  const addMenuItem = (itemId: string) => {
+    const item = (db.menuItems ?? []).find(i => i.id === itemId);
+    if (!item || !item.active) return;
+    const lineId = menuLineId(item.id);
+    setDraft(prev => {
+      const existing = prev.find(i => i.beerId === lineId);
+      const newQty = (existing?.qty ?? 0) + 1;
+      const short = menuShortage([{ beerId: lineId, qty: newQty }], db.menuItems);
+      if (short) {
+        alert(short);
+        return prev;
+      }
+      const base = { beerId: lineId, beerName: item.name, qty: newQty, unitPrice: item.price };
+      const priced = withLinePrice(existing ? { ...existing, qty: newQty } : base, resolveLinePrice(db.happyHours, base, item.price));
+      return existing ? prev.map(i => (i.beerId === lineId ? priced : i)) : [...prev, priced];
+    });
+  };
+
   const setDraftQty = (beerId: string, qty: number) => {
     if (qty <= 0) {
       setDraft(prev => prev.filter(i => i.beerId !== beerId));
+      return;
+    }
+    if (isMenuLineId(beerId)) {
+      const item = menuItemFor(beerId, db.menuItems);
+      const short = menuShortage([{ beerId, qty }], db.menuItems);
+      if (short) {
+        alert(short);
+        return;
+      }
+      setDraft(prev =>
+        prev.map(i =>
+          i.beerId === beerId
+            ? item
+              ? withLinePrice({ ...i, qty }, resolveLinePrice(db.happyHours, i, item.price))
+              : { ...i, qty }
+            : i,
+        ),
+      );
       return;
     }
     const tap = db.taps.find(t => t.id === beerId);
@@ -173,6 +211,11 @@ export function TablesKotView() {
     const q = search.toLowerCase();
     return db.taps.filter(t => t.name.toLowerCase().includes(q) || t.brewery.toLowerCase().includes(q) || t.style.toLowerCase().includes(q));
   }, [db.taps, search]);
+
+  const filteredMenu = useMemo(() => {
+    const q = search.toLowerCase();
+    return (db.menuItems ?? []).filter(m => m.active && (m.name.toLowerCase().includes(q) || (m.category ?? '').toLowerCase().includes(q)));
+  }, [db.menuItems, search]);
 
   // ----- actions -----
   const takeOrder = async () => {
@@ -359,13 +402,15 @@ export function TablesKotView() {
     try {
       const items = draft.map(i => {
         const tap = db.taps.find(t => t.id === i.beerId);
+        // A menu item (food etc.) uses no litres; its cost is the cost of the pieces.
+        const menuItem = menuItemFor(i.beerId, db.menuItems);
         return {
           beerId: i.beerId,
           beerName: i.beerName,
           qty: i.qty,
           unitPrice: i.unitPrice,
-          litersTotal: i.qty * 0.5,
-          costTotal: i.qty * 0.5 * (tap?.costPerLiter ?? 0),
+          litersTotal: isMenuLineId(i.beerId) ? 0 : i.qty * 0.5,
+          costTotal: isMenuLineId(i.beerId) ? i.qty * (menuItem?.cost ?? 0) : i.qty * 0.5 * (tap?.costPerLiter ?? 0),
           total: i.qty * i.unitPrice,
           ...(i.originalUnitPrice !== undefined ? { originalUnitPrice: i.originalUnitPrice, happyHourName: i.happyHourName } : {}),
         };
@@ -637,6 +682,36 @@ export function TablesKotView() {
                         );
                       })}
                     </div>
+                    {filteredMenu.length > 0 && (
+                      <>
+                        <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-mono mt-3 mb-1.5">Food &amp; items</div>
+                        <div className="grid grid-cols-2 gap-2 max-h-44 overflow-y-auto scrollbar-thin pr-1">
+                          {filteredMenu.map(m => {
+                            const out = m.trackStock && m.stock <= 0;
+                            const offer = bestOffer(db.happyHours, menuLineId(m.id), m.price);
+                            return (
+                              <button key={m.id} type="button" disabled={out} onClick={() => addMenuItem(m.id)}
+                                className={`p-2 rounded-lg border text-left text-[11px] transition ${out ? 'opacity-40 border-red-900/40 cursor-not-allowed' : 'bg-zinc-950/70 border-zinc-800 hover:border-lime-500/60 cursor-pointer'}`}>
+                                <div className="font-bold text-zinc-200 truncate">{m.name}</div>
+                                <div className="flex justify-between mt-1 font-mono">
+                                  <span className="text-amber-400">
+                                    {offer ? (
+                                      <>
+                                        <span className="line-through text-zinc-500 mr-1">{fmtMoney(m.price)}</span>
+                                        <span className="text-emerald-400">{fmtMoney(offer.price)}</span>
+                                      </>
+                                    ) : (
+                                      fmtMoney(m.price)
+                                    )}
+                                  </span>
+                                  {m.trackStock && <span className={m.stock <= m.lowStockAt ? 'text-red-400' : 'text-zinc-500'}>{m.stock}</span>}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   {/* Draft order */}
