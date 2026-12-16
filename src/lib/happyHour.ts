@@ -1,5 +1,6 @@
 import type { HappyHourRule } from '@/types';
 import { isRecipeLineId } from '@/lib/cocktails';
+import { isMenuLineId, menuIdOf } from '@/lib/menuItems';
 
 /**
  * Happy Hour / time-based pricing.
@@ -65,18 +66,21 @@ export function liveRules(rules: HappyHourRule[] | undefined, now: Date = new Da
   return (rules ?? []).filter(r => isRuleLive(r, now));
 }
 
-const stripRecipePrefix = (id: string) => (isRecipeLineId(id) ? id.slice(4) : id);
+const stripRecipePrefix = (id: string) => (isRecipeLineId(id) ? id.slice(4) : isMenuLineId(id) ? menuIdOf(id) : id);
 
 /** Does this rule cover this item? (`itemId` is a keg id, or a bill-line id of a cocktail.) */
 export function ruleAppliesTo(rule: HappyHourRule, itemId: string): boolean {
   const cocktail = isRecipeLineId(itemId);
+  const menu = isMenuLineId(itemId);
   switch (rule.appliesTo) {
     case 'all':
       return true;
     case 'beers':
-      return !cocktail;
+      return !cocktail && !menu;
     case 'cocktails':
       return cocktail;
+    case 'menu':
+      return menu;
     case 'items':
       return (rule.itemIds ?? []).includes(stripRecipePrefix(itemId));
     default:
@@ -160,7 +164,9 @@ export function ruleSummary(rule: HappyHourRule): string {
         ? 'all beers'
         : rule.appliesTo === 'cocktails'
           ? 'all cocktails'
-          : `${(rule.itemIds ?? []).length} selected item(s)`;
+          : rule.appliesTo === 'menu'
+            ? 'all food and menu items'
+            : `${(rule.itemIds ?? []).length} selected item(s)`;
   return `${days} • ${fmt12(rule.start)} - ${fmt12(rule.end)} • ${what} on ${scope}`;
 }
 
