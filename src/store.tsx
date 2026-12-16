@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
-import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings, Recipe, RecipeIngredient, HappyHourRule, CompSettings, ItemCancel, PrivacyContact } from './types';
+import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings, Recipe, RecipeIngredient, HappyHourRule, CompSettings, ItemCancel, PrivacyContact, MenuItem } from './types';
 import { loadState, saveState, resetToSample, clearAllData, bootFromIdb } from './data';
 import { genId, genInvoiceNo, genReceiptNo, genPoNo, todayStr } from './utils';
 import { addVoidEntry, whoAmI } from './lib/voidLog';
@@ -8,6 +8,7 @@ import { applyDiscountToDb, type DiscountInput } from './lib/billDiscount';
 import { resolveLinePrice, withLinePrice, validateRule } from './lib/happyHour';
 import { MAX_CANCELS } from './lib/itemCancels';
 import { eraseCustomer } from './lib/privacy';
+import { applyMenuStock, buildMenuLine, isMenuLineId, menuItemFor, menuLineId, menuShortage, validateMenuItem } from './lib/menuItems';
 import { buildComplimentaryInvoice, cartValue, checkComplimentary, getCompSettings, staffCompValueToday } from './lib/complimentary';
 import { applyRecipeStock, buildRecipeLine, isRecipeLineId, recipeIsValid, recipeLineId, ticketShortage } from './lib/cocktails';
 import {
@@ -47,6 +48,21 @@ export interface RecipeInput {
   active: boolean;
 }
 
+export interface MenuItemInput {
+  id?: string;
+  name: string;
+  price: number;
+  cost: number;
+  category: string;
+  unit: string;
+  trackStock: boolean;
+  stock: number;
+  lowStockAt: number;
+  hsnCode?: string;
+  gstRate?: number;
+  active: boolean;
+}
+
 export interface HappyHourInput {
   id?: string;
   name: string;
@@ -55,7 +71,7 @@ export interface HappyHourInput {
   end: string;
   discountType: 'percent' | 'flat' | 'fixed';
   value: number;
-  appliesTo: 'all' | 'beers' | 'cocktails' | 'items';
+  appliesTo: 'all' | 'beers' | 'cocktails' | 'menu' | 'items';
   itemIds: string[];
   active: boolean;
 }
@@ -171,6 +187,15 @@ export function buildReturn(db: AppData, invoiceId: string, req: { beerId: strin
       }),
       'restore',
     ),
+    menuItems: applyMenuStock(
+      db.menuItems,
+      // Menu items (food etc.): the returned pieces go back to stock.
+      lines.flatMap(l => {
+        const orig = inv.items.find(i => i.beerId === l.beerId);
+        return orig && isMenuLineId(orig.beerId) ? [{ beerId: orig.beerId, qty: l.qty }] : [];
+      }),
+      'restore',
+    ),
     customers: db.customers.map(c =>
       c.id === inv.customerId
         ? {
@@ -202,6 +227,7 @@ function applyVoid(db: AppData, id: string): AppData {
       inv.items, // cocktail lines put their ingredients back too
       'restore',
     ),
+    menuItems: applyMenuStock(db.menuItems, inv.items, 'restore'), // menu items (food etc.) go back to stock
     customers: db.customers.map(c =>
       c.id === inv.customerId
         ? {
@@ -275,6 +301,7 @@ function applyPosEvent(db: AppData, ev: PosEvent): AppData {
           inv.items, // cocktail lines cut their ingredients too
           'cut',
         ),
+        menuItems: applyMenuStock(db.menuItems, inv.items, 'cut'),
         customers: db.customers.map(c =>
           c.id === inv.customerId
             ? {
@@ -332,6 +359,7 @@ function buildInvoiceGst(
   items: CartItem[],
   taps: Tap[],
   customer: Customer | undefined,
+  menuItems?: MenuItem[],
 ): InvoiceGst | null {
   const settings = readCachedGstSettings();
   if (!settings.gstEnabled) return null;
@@ -344,7 +372,8 @@ function buildInvoiceGst(
     alwaysInterstate(supplyType) || isInterstateSupply(settings.stateCode, placeOfSupply);
 
   const lineInputs = items.map(item => {
-      const tap = taps.find(t => t.id === item.beerId);
+      // A keg item or a menu item (food etc.): either one can carry its own HSN code and GST rate.
+      const tap = menuItemFor(item.beerId, menuItems) ?? taps.find(t => t.id === item.beerId);
       return {
         description: item.beerName,
         hsnSac: resolveHsn(tap?.hsnCode, settings),
@@ -365,7 +394,7 @@ function buildInvoiceGst(
     customerType: supplyType,
     lines: lineInputs.map((line, index) => ({
       hsnSac: line.hsnSac,
-      gstRateConfigured: typeof taps.find(t => t.id === items[index]?.beerId)?.gstRate === 'number' || settings.defaultTaxConfirmed,
+      gstRateConfigured: typeof (menuItemFor(items[index]?.beerId ?? '', menuItems) ?? taps.find(t => t.id === items[index]?.beerId))?.gstRate === 'number' || settings.defaultTaxConfirmed,
     })),
   });
 
@@ -424,6 +453,10 @@ interface StoreContextValue {
   clearCart: () => void;
   addToCart: (tapId: string) => void;
   addRecipeToCart: (recipeId: string) => void;
+  addMenuItemToCart: (itemId: string) => void;
+  saveMenuItem: (data: MenuItemInput) => { ok: boolean; message: string };
+  deleteMenuItem: (id: string) => void;
+  adjustMenuStock: (id: string, delta: number) => void;
   saveRecipe: (data: RecipeInput) => { ok: boolean; message: string };
   deleteRecipe: (id: string) => void;
   saveHappyHour: (data: HappyHourInput) => { ok: boolean; message: string };
@@ -565,7 +598,47 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setCart(next);
   }, [cart, db.recipes, db.taps, db.happyHours]);
 
+  // Adds one menu item (food etc.) to the ticket, or one more if it is already there.
+  const addMenuItemToCart = useCallback((itemId: string) => {
+    const item = (db.menuItems ?? []).find(i => i.id === itemId);
+    if (!item || !item.active) return;
+    const lineId = menuLineId(item.id);
+    const existing = cart.find(i => i.beerId === lineId);
+    // Happy Hour rate for this item right now (the normal price when no offer is live).
+    const hhPrice = resolveLinePrice(db.happyHours, { beerId: lineId, unitPrice: item.price }, item.price);
+    const next = existing
+      ? cart.map(i => (i.beerId === lineId ? buildMenuLine(item, i.qty + 1, hhPrice) : i))
+      : [...cart, buildMenuLine(item, 1, hhPrice)];
+    const short = menuShortage(next, db.menuItems);
+    if (short) {
+      alert(short);
+      return;
+    }
+    setCart(next);
+  }, [cart, db.menuItems, db.happyHours]);
+
   const updateCartQty = useCallback((beerId: string, delta: number) => {
+    // Menu items (food etc.) are handled here too.
+    if (isMenuLineId(beerId)) {
+      const item = cart.find(i => i.beerId === beerId);
+      if (!item) return;
+      const newQty = item.qty + delta;
+      if (newQty <= 0) {
+        setCart(cart.filter(i => i.beerId !== beerId));
+        return;
+      }
+      const menuItem = menuItemFor(beerId, db.menuItems);
+      if (!menuItem) return; // the item was deleted while it sat on the ticket
+      const hhPrice = resolveLinePrice(db.happyHours, { beerId, unitPrice: menuItem.price }, menuItem.price);
+      const next = cart.map(i => (i.beerId === beerId ? buildMenuLine(menuItem, newQty, hhPrice) : i));
+      const short = delta > 0 ? menuShortage(next, db.menuItems) : null;
+      if (short) {
+        alert(short);
+        return;
+      }
+      setCart(next);
+      return;
+    }
     // Cocktail lines are handled here; beer lines continue into the original code below, unchanged.
     if (isRecipeLineId(beerId)) {
       const item = cart.find(i => i.beerId === beerId);
@@ -618,7 +691,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
       return prev;
     });
-  }, [cart, db.recipes, db.taps, db.happyHours]);
+  }, [cart, db.recipes, db.taps, db.happyHours, db.menuItems]);
 
   const setCartCustomer = useCallback((customerId: string) => {
     setCartCustomerId(customerId);
@@ -637,7 +710,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return null;
     }
 
-    const gst = buildInvoiceGst(cart, db.taps, custObj);
+    const gst = buildInvoiceGst(cart, db.taps, custObj, db.menuItems);
     const subtotal = gst ? gst.taxableTotal : cart.reduce((acc, i) => acc + i.total, 0);
     const tax = gst ? gst.taxTotal : Number((cart.reduce((acc, i) => acc + i.total, 0) * db.settings.taxRate).toFixed(2));
     const total = gst ? gst.grandTotal : Number((subtotal + tax).toFixed(2));
@@ -694,6 +767,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return {
         ...prev,
         taps: applyRecipeStock(newTaps, cart, 'cut'), // cocktail ingredients
+        menuItems: applyMenuStock(prev.menuItems, cart, 'cut'), // menu items (food etc.)
         customers: newCustomers,
         invoices: [...prev.invoices, newInvoice],
       };
@@ -740,6 +814,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           lines,
           'cut',
         ),
+        menuItems: applyMenuStock(prev.menuItems, lines, 'cut'),
         invoices: [...prev.invoices, invoice],
       }));
       setCart([]);
@@ -843,7 +918,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (items.length === 0) return null;
     const invoiceId = genId('inv');
     setDb(prev => {
-      const gst = buildInvoiceGst(items, prev.taps, undefined);
+      const gst = buildInvoiceGst(items, prev.taps, undefined, prev.menuItems);
       const rawSubtotal = items.reduce((sum, item) => sum + item.total, 0);
       const subtotal = gst ? gst.taxableTotal : rawSubtotal;
       const tax = gst ? gst.taxTotal : Number((rawSubtotal * prev.settings.taxRate).toFixed(2));
@@ -874,6 +949,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           items, // cocktail ingredients
           'cut',
         ),
+        menuItems: applyMenuStock(prev.menuItems, items, 'cut'),
         invoices: [...prev.invoices, invoice],
       };
     });
@@ -921,6 +997,59 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const deleteRecipe = useCallback((id: string) => {
     // Old bills keep their own copy of the recipe numbers, so deleting is safe for history.
     setDb(prev => ({ ...prev, recipes: (prev.recipes ?? []).filter(r => r.id !== id) }));
+  }, []);
+
+  const saveMenuItem = useCallback((data: MenuItemInput): { ok: boolean; message: string } => {
+    const gstRate = data.gstRate === undefined || Number.isNaN(data.gstRate) ? undefined : Number(data.gstRate);
+    const draft = {
+      name: data.name.trim(),
+      price: Number(data.price) || 0,
+      cost: Number(data.cost) || 0,
+      trackStock: !!data.trackStock,
+      stock: Math.max(0, Number(data.stock) || 0),
+      gstRate,
+    };
+    const problem = validateMenuItem(draft);
+    if (problem) return { ok: false, message: problem };
+    const list = db.menuItems ?? [];
+    const id = data.id ?? genId('itm');
+    if (list.some(i => i.id !== id && i.name.trim().toLowerCase() === draft.name.toLowerCase())) {
+      return { ok: false, message: 'An item with this name already exists.' };
+    }
+    const item: MenuItem = {
+      id,
+      name: draft.name,
+      price: draft.price,
+      cost: draft.cost,
+      category: (data.category || 'Food').trim().slice(0, 40),
+      unit: (data.unit || 'piece').trim().slice(0, 20),
+      trackStock: draft.trackStock,
+      stock: draft.trackStock ? draft.stock : 0,
+      lowStockAt: Math.max(0, Number(data.lowStockAt) || 0),
+      ...((data.hsnCode ?? '').trim() ? { hsnCode: (data.hsnCode ?? '').trim() } : {}),
+      ...(gstRate !== undefined ? { gstRate } : {}),
+      active: data.active,
+      createdAt: new Date().toISOString(),
+    };
+    setDb(prev => {
+      const cur = prev.menuItems ?? [];
+      const exists = cur.some(i => i.id === id);
+      return { ...prev, menuItems: exists ? cur.map(i => (i.id === id ? { ...item, createdAt: i.createdAt } : i)) : [...cur, item] };
+    });
+    return { ok: true, message: 'Item saved.' };
+  }, [db.menuItems]);
+
+  const deleteMenuItem = useCallback((id: string) => {
+    // Old bills keep their own copy of the name and price, so history stays correct.
+    setDb(prev => ({ ...prev, menuItems: (prev.menuItems ?? []).filter(i => i.id !== id) }));
+  }, []);
+
+  // Adds or removes pieces from the stock count (for example when a delivery comes).
+  const adjustMenuStock = useCallback((id: string, delta: number) => {
+    setDb(prev => ({
+      ...prev,
+      menuItems: (prev.menuItems ?? []).map(i => (i.id === id && i.trackStock ? { ...i, stock: Math.max(0, (Number(i.stock) || 0) + delta) } : i)),
+    }));
   }, []);
 
   const saveHappyHour = useCallback((data: HappyHourInput): { ok: boolean; message: string } => {
@@ -1230,7 +1359,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const value: StoreContextValue = {
     db, cart, currentView, modal, navigate, openModal, closeModal,
-    clearCart, addToCart, addRecipeToCart, saveRecipe, deleteRecipe, saveHappyHour, deleteHappyHour, processComplimentary, saveCompSettings, logItemCancels, recordCustomerConsent, deleteCustomerData, savePrivacyContact, updateCartQty, setCartCustomer, cartCustomerId,
+    clearCart, addToCart, addRecipeToCart, addMenuItemToCart, saveMenuItem, deleteMenuItem, adjustMenuStock, saveRecipe, deleteRecipe, saveHappyHour, deleteHappyHour, processComplimentary, saveCompSettings, logItemCancels, recordCustomerConsent, deleteCustomerData, savePrivacyContact, updateCartQty, setCartCustomer, cartCustomerId,
     processCheckout, processTableCheckout, quickPour, saveCustomer, saveBeer, saveSupplier,
     saveExpense, deleteExpense, savePurchase, savePayment, voidInvoice, returnItems, applyDiscount,
     restoreData, loadSample, clearAll,
