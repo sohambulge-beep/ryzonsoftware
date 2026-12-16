@@ -32,6 +32,7 @@ const SCREENS: Entry[] = [
   { id: 'expenses', label: 'Expenses', icon: 'fa-money-bill-wave', words: 'kharcha expense cost' },
   { id: 'inventory', label: 'Stock & Kegs', icon: 'fa-boxes-stacked', words: 'stock keg tap beer litres' },
   { id: 'stockaudit', label: 'Stock Audit', icon: 'fa-clipboard-check', words: 'count variance shortage check' },
+  { id: 'menu', label: 'Menu Items', icon: 'fa-utensils', words: 'menu food snacks item plate starter jug bucket cigarette soft drink piece' },
   { id: 'privacy', label: 'Privacy & Consent', icon: 'fa-user-shield', words: 'privacy consent dpdp data delete customer personal policy notice' },
   { id: 'cancels', label: 'Cancelled Items', icon: 'fa-ban', words: 'cancel cancelled removed item kot reason leakage void' },
   { id: 'complimentary', label: 'Free Drinks', icon: 'fa-gift', words: 'free drink complimentary comp vip staff guest no charge leakage' },
