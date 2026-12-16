@@ -140,6 +140,7 @@ function normalize(parsed: Partial<AppData>): AppData {
     // Removed-after-KOT log: older saved data has none.
     itemCancels: parsed.itemCancels ?? [],
     privacyContact: parsed.privacyContact,
+    menuItems: parsed.menuItems ?? [],
   };
 }
 
