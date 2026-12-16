@@ -12,7 +12,7 @@ interface Draft {
   end: string;
   discountType: 'percent' | 'flat' | 'fixed';
   value: string;
-  appliesTo: 'all' | 'beers' | 'cocktails' | 'items';
+  appliesTo: 'all' | 'beers' | 'cocktails' | 'menu' | 'items';
   itemIds: string[];
   active: boolean;
 }
@@ -42,6 +42,7 @@ export function HappyHourView() {
   const { db, saveHappyHour, deleteHappyHour } = useStore();
   const rules: HappyHourRule[] = db.happyHours ?? [];
   const recipes = db.recipes ?? [];
+  const menuItems = db.menuItems ?? [];
   const [draft, setDraft] = useState<Draft | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [range, setRange] = useState<(typeof RANGES)[number]['id']>('today');
@@ -54,7 +55,8 @@ export function HappyHourView() {
   }, []);
   const now = new Date();
 
-  const itemName = (id: string) => db.taps.find(t => t.id === id)?.name ?? recipes.find(r => r.id === id)?.name ?? 'Removed item';
+  const itemName = (id: string) =>
+    db.taps.find(t => t.id === id)?.name ?? recipes.find(r => r.id === id)?.name ?? menuItems.find(m => m.id === id)?.name ?? 'Removed item';
 
   const startEdit = (r: HappyHourRule) => {
     setNotice(null);
@@ -283,6 +285,7 @@ export function HappyHourView() {
                   ['all', 'Everything'],
                   ['beers', 'All beers'],
                   ['cocktails', 'All cocktails'],
+                  ['menu', 'All food & items'],
                   ['items', 'Selected items'],
                 ] as const
               ).map(([id, text]) => (
@@ -300,7 +303,7 @@ export function HappyHourView() {
             </div>
             {draft.appliesTo === 'items' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 max-h-48 overflow-y-auto scrollbar-thin border border-zinc-800 rounded-lg p-2">
-                {db.taps.length + recipes.length === 0 && (
+                {db.taps.length + recipes.length + menuItems.length === 0 && (
                   <div className="text-xs text-zinc-500">Add items in Stock &amp; Kegs first.</div>
                 )}
                 {db.taps.map(t => (
@@ -313,6 +316,12 @@ export function HappyHourView() {
                   <label key={r.id} className="flex items-center gap-2 text-xs text-pink-300 cursor-pointer">
                     <input type="checkbox" checked={draft.itemIds.includes(r.id)} onChange={() => toggleItem(r.id)} />
                     {r.name} (cocktail)
+                  </label>
+                ))}
+                {menuItems.map(m => (
+                  <label key={m.id} className="flex items-center gap-2 text-xs text-lime-300 cursor-pointer">
+                    <input type="checkbox" checked={draft.itemIds.includes(m.id)} onChange={() => toggleItem(m.id)} />
+                    {m.name} (menu item)
                   </label>
                 ))}
               </div>
