@@ -292,6 +292,31 @@ export interface Recipe {
   createdAt: string;
 }
 
+/** Something sold by the piece (food, snack, soft drink, cigarette, jug, bucket). Kegs are sold in pints; these are not. */
+export interface MenuItem {
+  id: string;
+  name: string;
+  /** Selling price of one piece (rupees). */
+  price: number;
+  /** What one piece costs you (rupees), used for profit. */
+  cost: number;
+  category: string;
+  /** What a piece is called on screen: plate, piece, bottle, jug... */
+  unit: string;
+  /** True when the app should count stock in pieces. */
+  trackStock: boolean;
+  stock: number;
+  /** Warn when stock is this many pieces or fewer. */
+  lowStockAt: number;
+  /** GST: HSN/SAC code (optional, falls back to the business default). */
+  hsnCode?: string;
+  /** GST: rate in percent (optional, falls back to the business default). Liquor-like items can be 0. */
+  gstRate?: number;
+  /** Inactive items stay saved but are hidden from billing. */
+  active: boolean;
+  createdAt: string;
+}
+
 /** A Happy Hour offer: these days, between these times, this discount on these items. */
 export interface HappyHourRule {
   id: string;
@@ -304,8 +329,8 @@ export interface HappyHourRule {
   /** percent = % off, flat = rupees off each, fixed = every item costs this much. */
   discountType: 'percent' | 'flat' | 'fixed';
   value: number;
-  appliesTo: 'all' | 'beers' | 'cocktails' | 'items';
-  /** Used only when appliesTo is 'items': keg ids and/or cocktail recipe ids. */
+  appliesTo: 'all' | 'beers' | 'cocktails' | 'menu' | 'items';
+  /** Used only when appliesTo is 'items': keg ids, cocktail recipe ids and/or menu item ids. */
   itemIds: string[];
   active: boolean;
   createdAt: string;
@@ -330,12 +355,14 @@ export interface AppData {
   itemCancels?: ItemCancel[];
   /** Contact shown on the privacy notice (optional so older saved data and backups still load). */
   privacyContact?: PrivacyContact;
+  /** Food, snacks and other pieces sold by the unit (optional so older saved data and backups still load). */
+  menuItems?: MenuItem[];
 }
 
 export type ViewId =
   | 'dashboard' | 'pos' | 'billing' | 'customers' | 'expenses'
   | 'inventory' | 'suppliers' | 'payments' | 'profitloss'
-  | 'reports' | 'backup' | 'owner' | 'insights' | 'settings' | 'staff' | 'gst' | 'tableskot' | 'excise' | 'bank' | 'export' | 'activity' | 'returns' | 'stockaudit' | 'cocktails' | 'happyhour' | 'complimentary' | 'cancels' | 'privacy';
+  | 'reports' | 'backup' | 'owner' | 'insights' | 'settings' | 'staff' | 'gst' | 'tableskot' | 'excise' | 'bank' | 'export' | 'activity' | 'returns' | 'stockaudit' | 'cocktails' | 'happyhour' | 'complimentary' | 'cancels' | 'privacy' | 'menu';
 
 export type ModalId =
   | 'purchase' | 'supplier' | 'payment' | 'customer' | 'beer'
