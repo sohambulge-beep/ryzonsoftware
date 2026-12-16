@@ -119,7 +119,11 @@ export function computeSummary(db: AppData, voids: VoidEntry[], range: SummaryRa
     cogs: r2(cogs),
     profit: r2(sales - cogs - expenses),
     top,
-    lowStock: db.taps.filter(t => t.currentLiters < 10).sort((a, b) => a.currentLiters - b.currentLiters).slice(0, 5).map(t => `${t.name} (${t.currentLiters.toFixed(1)} L)`),
+    lowStock: [
+      ...db.taps.filter(t => t.currentLiters < 10).sort((a, b) => a.currentLiters - b.currentLiters).map(t => `${t.name} (${t.currentLiters.toFixed(1)} L)`),
+      // Menu items (food etc.) that count stock and are running low
+      ...(db.menuItems ?? []).filter(m => m.trackStock && m.stock <= (Number(m.lowStockAt) || 0)).map(m => `${m.name} (${m.stock} left)`),
+    ].slice(0, 6),
     udhaar: r2(pending.reduce((s, c) => s + c.currentBalance, 0)),
     udhaarCustomers: pending.length,
   };
