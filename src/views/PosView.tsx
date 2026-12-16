@@ -10,6 +10,7 @@ import { CreditGuardBox } from '@/components/CreditGuardBox';
 import { checkCredit, creditBlockMessage } from '@/lib/creditLimit';
 import { tr } from '@/i18n/engine';
 import { maxServings, recipeIsValid, recipeLineId } from '@/lib/cocktails';
+import { isLowStock, isMenuLineId, menuLineId } from '@/lib/menuItems';
 import { bestOffer, fmt12, liveRules } from '@/lib/happyHour';
 import { COMP_REASONS, cartCost, cartValue } from '@/lib/complimentary';
 
@@ -27,7 +28,7 @@ function PriceTag({ base, price }: { base: number; price?: number }) {
 }
 
 export function PosView() {
-  const { db, cart, addToCart, addRecipeToCart, updateCartQty, clearCart, setCartCustomer, cartCustomerId, processCheckout, applyDiscount, openModal, processComplimentary } = useStore();
+  const { db, cart, addToCart, addRecipeToCart, updateCartQty, clearCart, setCartCustomer, cartCustomerId, processCheckout, applyDiscount, openModal, processComplimentary, addMenuItemToCart } = useStore();
   const { isOwner } = useOwnerAccess();
   const [discount, setDiscount] = useState<DiscountInput | null>(null);
   const [serviceCharge, setServiceCharge] = useState<number | null>(null);
@@ -35,7 +36,7 @@ export function PosView() {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('all');
   // The grid shows beer taps (as before) or the cocktail recipes.
-  const [menu, setMenu] = useState<'taps' | 'cocktails'>('taps');
+  const [menu, setMenu] = useState<'taps' | 'cocktails' | 'items'>('taps');
   // Re-check the clock every 30 seconds so Happy Hour prices switch on and off by themselves.
   const [, setClockTick] = useState(0);
   useEffect(() => {
@@ -52,6 +53,11 @@ export function PosView() {
       return matchSearch && matchCat;
     });
   }, [db.taps, search, category]);
+
+  const menuList = useMemo(() => {
+    const q = search.toLowerCase();
+    return (db.menuItems ?? []).filter(i => i.active && (i.name.toLowerCase().includes(q) || (i.category ?? '').toLowerCase().includes(q)));
+  }, [db.menuItems, search]);
 
   const cocktails = useMemo(() => {
     const q = search.toLowerCase();
@@ -180,7 +186,7 @@ export function PosView() {
             />
           </div>
           <div className="flex gap-1.5">
-            {(['taps', 'cocktails'] as const).map(m => (
+            {(['taps', 'cocktails', 'items'] as const).map(m => (
               <button
                 key={m}
                 onClick={() => setMenu(m)}
@@ -188,11 +194,11 @@ export function PosView() {
                   menu === m ? 'bg-pink-500 text-zinc-950' : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300'
                 }`}
               >
-                {m === 'taps' ? 'Beers' : 'Cocktails'}
+                {m === 'taps' ? 'Beers' : m === 'cocktails' ? 'Cocktails' : 'Items'}
               </button>
             ))}
           </div>
-          <div className={`flex gap-1.5 ${menu === 'cocktails' ? 'hidden' : ''}`}>
+          <div className={`flex gap-1.5 ${menu !== 'taps' ? 'hidden' : ''}`}>
             {CATEGORIES.map(cat => (
               <button
                 key={cat}
@@ -206,6 +212,56 @@ export function PosView() {
             ))}
           </div>
         </div>
+
+        {menu === 'items' && (
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+            {menuList.length === 0 ? (
+              <div className="col-span-3 text-center py-12 text-zinc-500 text-xs">
+                No items yet. Add food and snacks in the Menu Items page.
+              </div>
+            ) : (
+              menuList.map(m => {
+                const out = m.trackStock && m.stock <= 0;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={out}
+                    onClick={() => !out && addMenuItemToCart(m.id)}
+                    className={`p-3 rounded-xl border flex flex-col justify-between transition-all text-left touch-manipulation ${
+                      out
+                        ? 'opacity-40 border-red-900/40 bg-zinc-900/30 cursor-not-allowed'
+                        : 'bg-gradient-to-b from-[#1f2a18] to-[#181411] border-zinc-800 cursor-pointer hover:border-lime-500/60 hover:-translate-y-0.5 active:border-lime-500/60'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-lime-500/20 text-lime-300 font-bold">
+                          {(m.category || 'ITEM').toUpperCase()}
+                        </span>
+                        {m.trackStock && (
+                          <span className={`text-[10px] font-mono ${isLowStock(m) ? 'text-red-400 font-bold' : 'text-zinc-400'}`}>
+                            {m.stock} left
+                          </span>
+                        )}
+                      </div>
+                      <h4 className="font-bold text-white text-xs leading-snug line-clamp-2">{m.name}</h4>
+                      <p className="text-[10px] text-zinc-400">per {m.unit || 'piece'}</p>
+                    </div>
+                    <div className="mt-3 pt-2 border-t border-zinc-800/80 flex items-center justify-between">
+                      <span className="text-xs font-bold font-mono text-amber-400">
+                        <PriceTag base={m.price} price={bestOffer(db.happyHours, menuLineId(m.id), m.price, nowDate)?.price} />
+                      </span>
+                      <span className="text-[10px] font-bold px-2 py-1 rounded bg-zinc-800 text-zinc-300">
+                        {out ? 'OUT OF STOCK' : '+ Add'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
 
         {menu === 'cocktails' && (
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
@@ -256,7 +312,7 @@ export function PosView() {
           </div>
         )}
 
-        <div className={`grid grid-cols-2 md:grid-cols-3 gap-3 ${menu === 'cocktails' ? 'hidden' : ''}`}>
+        <div className={`grid grid-cols-2 md:grid-cols-3 gap-3 ${menu !== 'taps' ? 'hidden' : ''}`}>
           {filtered.length === 0 ? (
             <div className="col-span-3 text-center py-12 text-zinc-500 text-xs">No beer taps match search query.</div>
           ) : filtered.map(t => {
@@ -334,7 +390,7 @@ export function PosView() {
               <div className="flex-1 pr-2">
                 <div className="font-bold text-zinc-200 truncate">{item.beerName}</div>
                 <div className="text-[10px] text-zinc-400 font-mono">
-                  {item.recipeId ? `${fmtMoney(item.unitPrice)}/drink` : <>{fmtMoney(item.unitPrice)}/pt &bull; {item.litersTotal.toFixed(1)}L</>}
+                  {item.recipeId ? `${fmtMoney(item.unitPrice)}/drink` : isMenuLineId(item.beerId) ? `${fmtMoney(item.unitPrice)}/each` : <>{fmtMoney(item.unitPrice)}/pt &bull; {item.litersTotal.toFixed(1)}L</>}
                 </div>
                 {item.originalUnitPrice !== undefined && (
                   <div className="text-[10px] font-mono text-emerald-400">
