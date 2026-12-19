@@ -12,7 +12,7 @@ interface Draft {
   end: string;
   discountType: 'percent' | 'flat' | 'fixed';
   value: string;
-  appliesTo: 'all' | 'beers' | 'cocktails' | 'menu' | 'items';
+  appliesTo: 'all' | 'beers' | 'cocktails' | 'menu' | 'liquor' | 'items';
   itemIds: string[];
   active: boolean;
 }
@@ -268,6 +268,9 @@ export function HappyHourView() {
             </label>
           </div>
           <p className="text-[10px] text-zinc-500">
+            {draft.appliesTo === 'liquor' && (
+              <b className="text-amber-400"> Check your state's excise rules before selling liquor below its normal price. </b>
+            )}
             If the end time is earlier than the start time (for example 10:00 PM to 2:00 AM) the offer runs past midnight.
             {example !== null && (
               <>
@@ -282,10 +285,11 @@ export function HappyHourView() {
             <div className="flex flex-wrap gap-1.5">
               {(
                 [
-                  ['all', 'Everything'],
+                  ['all', 'Everything (not liquor)'],
                   ['beers', 'All beers'],
                   ['cocktails', 'All cocktails'],
                   ['menu', 'All food & items'],
+                  ['liquor', 'All liquor'],
                   ['items', 'Selected items'],
                 ] as const
               ).map(([id, text]) => (
