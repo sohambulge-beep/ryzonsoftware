@@ -11,6 +11,8 @@ import { checkCredit, creditBlockMessage } from '@/lib/creditLimit';
 import { tr } from '@/i18n/engine';
 import { maxServings, recipeIsValid, recipeLineId } from '@/lib/cocktails';
 import { isLowStock, isMenuLineId, menuLineId } from '@/lib/menuItems';
+import { useLiquorCatalog } from '@/lib/useLiquorCatalog';
+import { isLiquorLineId, liquorLineId, nonLiquorTotal, type LiquorBrand } from '@/lib/exciseLink';
 import { bestOffer, fmt12, liveRules } from '@/lib/happyHour';
 import { COMP_REASONS, cartCost, cartValue } from '@/lib/complimentary';
 
@@ -28,7 +30,7 @@ function PriceTag({ base, price }: { base: number; price?: number }) {
 }
 
 export function PosView() {
-  const { db, cart, addToCart, addRecipeToCart, updateCartQty, clearCart, setCartCustomer, cartCustomerId, processCheckout, applyDiscount, openModal, processComplimentary, addMenuItemToCart } = useStore();
+  const { db, cart, addToCart, addRecipeToCart, updateCartQty, clearCart, setCartCustomer, cartCustomerId, processCheckout, applyDiscount, openModal, processComplimentary, addMenuItemToCart, addLiquorToCart } = useStore();
   const { isOwner } = useOwnerAccess();
   const [discount, setDiscount] = useState<DiscountInput | null>(null);
   const [serviceCharge, setServiceCharge] = useState<number | null>(null);
@@ -36,7 +38,7 @@ export function PosView() {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('all');
   // The grid shows beer taps (as before) or the cocktail recipes.
-  const [menu, setMenu] = useState<'taps' | 'cocktails' | 'items'>('taps');
+  const [menu, setMenu] = useState<'taps' | 'cocktails' | 'items' | 'liquor'>('taps');
   // Re-check the clock every 30 seconds so Happy Hour prices switch on and off by themselves.
   const [, setClockTick] = useState(0);
   useEffect(() => {
@@ -54,6 +56,16 @@ export function PosView() {
     });
   }, [db.taps, search, category]);
 
+  // Liquor (pegs and bottles) from the Excise brand list. Only loaded when the Liquor tab is used.
+  const liquor = useLiquorCatalog(db.invoices);
+  const liquorList = useMemo(() => {
+    const q = search.toLowerCase();
+    return liquor.catalog.filter(b => b.name.toLowerCase().includes(q) || (b.category ?? '').toLowerCase().includes(q));
+  }, [liquor.catalog, search]);
+  const pickOf = (b: LiquorBrand, kind: 'peg' | 'bottle', ml: number, price: number) => ({
+    brandId: b.brandId, name: b.name, sizeMl: b.sizeMl, kind, ml, price, cost: b.cost,
+  });
+
   const menuList = useMemo(() => {
     const q = search.toLowerCase();
     return (db.menuItems ?? []).filter(i => i.active && (i.name.toLowerCase().includes(q) || (i.category ?? '').toLowerCase().includes(q)));
@@ -69,14 +81,16 @@ export function PosView() {
   const subtotal = cart.reduce((s, i) => s + i.total, 0);
   // Discount is not offered on GST bills yet (their tax and e-invoice records need a separate step).
   const gstOn = readCachedGstSettings().gstEnabled;
-  const discountCheck = discount && !gstOn ? checkDiscount(subtotal, discount, isOwner) : null;
+  // Liquor (pegs and bottles) is sold at its fixed price: no discount on it and no tax added on top.
+  const eligibleTotal = nonLiquorTotal(cart);
+  const discountCheck = discount && !gstOn ? checkDiscount(eligibleTotal, discount, isOwner) : null;
   const discountAmount = discountCheck && discountCheck.ok ? discountCheck.amount : 0;
   const netSubtotal = Number((subtotal - discountAmount).toFixed(2));
   // Service charge is optional, worked out on the items after discount, and taxed along with them.
   const serviceCheck = serviceCharge && !gstOn ? checkServiceCharge(netSubtotal, serviceCharge) : null;
   const serviceAmount = serviceCheck && serviceCheck.ok ? serviceCheck.amount : 0;
   const taxable = Number((netSubtotal + serviceAmount).toFixed(2));
-  const tax = Number((taxable * db.settings.taxRate).toFixed(2));
+  const tax = Number((((eligibleTotal - discountAmount) + serviceAmount) * db.settings.taxRate).toFixed(2));
   const total = Number((taxable + tax).toFixed(2));
 
   const resetDiscount = () => {
@@ -186,7 +200,7 @@ export function PosView() {
             />
           </div>
           <div className="flex gap-1.5">
-            {(['taps', 'cocktails', 'items'] as const).map(m => (
+            {(['taps', 'cocktails', 'items', 'liquor'] as const).map(m => (
               <button
                 key={m}
                 onClick={() => setMenu(m)}
@@ -194,7 +208,7 @@ export function PosView() {
                   menu === m ? 'bg-pink-500 text-zinc-950' : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300'
                 }`}
               >
-                {m === 'taps' ? 'Beers' : m === 'cocktails' ? 'Cocktails' : 'Items'}
+                {m === 'taps' ? 'Beers' : m === 'cocktails' ? 'Cocktails' : m === 'items' ? 'Items' : 'Liquor'}
               </button>
             ))}
           </div>
@@ -212,6 +226,68 @@ export function PosView() {
             ))}
           </div>
         </div>
+
+        {menu === 'liquor' && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+              <span>
+                {liquor.offline ? (
+                  <span className="text-amber-300">No internet: showing the last saved stock.</span>
+                ) : (
+                  <>Stock is from Excise. Bottles and pegs sold here are written to Excise.</>
+                )}
+              </span>
+              <button type="button" onClick={() => void liquor.reload()} disabled={liquor.loading} className="text-amber-400 hover:underline disabled:opacity-50">
+                {liquor.loading ? 'Loading...' : 'Refresh'}
+              </button>
+            </div>
+            {!liquor.hasData && !liquor.loading && (
+              <div className="text-center py-10 text-zinc-500 text-xs">No liquor brands loaded yet. Add brands in the Excise page and connect to the internet once.</div>
+            )}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {liquorList.map(b => {
+                const noStock = b.left <= 0 && b.openMl <= 0;
+                return (
+                  <div key={b.brandId} className={`p-3 rounded-xl border bg-gradient-to-b from-[#1e1830] to-[#181411] space-y-2 ${noStock ? 'border-red-900/40 opacity-70' : 'border-zinc-800'}`}>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h4 className="font-bold text-white text-xs leading-snug">{b.name}</h4>
+                        <p className="text-[10px] text-zinc-500">{b.category} • {b.sizeMl} ml bottle</p>
+                      </div>
+                      <div className="text-right text-[10px] font-mono">
+                        <div className={noStock ? 'text-red-400 font-bold' : 'text-zinc-300'}>{b.left} bottle(s)</div>
+                        {b.openMl > 0 && <div className="text-purple-300">open: {b.openMl} ml</div>}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {b.pegs.map(p => (
+                        <button
+                          key={p.ml}
+                          type="button"
+                          disabled={p.price <= 0}
+                          onClick={() => addLiquorToCart(pickOf(b, 'peg', p.ml, p.price))}
+                          title={p.price <= 0 ? 'Set the price in Excise > Counter > Prices' : ''}
+                          className="px-2.5 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/40 disabled:opacity-40 border border-purple-500/30 text-[11px] text-purple-100 font-semibold"
+                        >
+                          {p.ml} ml • {fmtMoney(p.price)}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        disabled={b.bottlePrice <= 0}
+                        onClick={() => addLiquorToCart(pickOf(b, 'bottle', 0, b.bottlePrice))}
+                        title={b.bottlePrice <= 0 ? 'Set the price in Excise > Counter > Prices' : ''}
+                        className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/40 disabled:opacity-40 border border-amber-500/30 text-[11px] text-amber-100 font-semibold"
+                      >
+                        Bottle • {fmtMoney(b.bottlePrice)}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {menu === 'items' && (
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
@@ -390,7 +466,7 @@ export function PosView() {
               <div className="flex-1 pr-2">
                 <div className="font-bold text-zinc-200 truncate">{item.beerName}</div>
                 <div className="text-[10px] text-zinc-400 font-mono">
-                  {item.recipeId ? `${fmtMoney(item.unitPrice)}/drink` : isMenuLineId(item.beerId) ? `${fmtMoney(item.unitPrice)}/each` : <>{fmtMoney(item.unitPrice)}/pt &bull; {item.litersTotal.toFixed(1)}L</>}
+                  {item.recipeId ? `${fmtMoney(item.unitPrice)}/drink` : isMenuLineId(item.beerId) ? `${fmtMoney(item.unitPrice)}/each` : isLiquorLineId(item.beerId) ? `${fmtMoney(item.unitPrice)}/${item.pegMl ? 'peg' : 'bottle'}` : <>{fmtMoney(item.unitPrice)}/pt &bull; {item.litersTotal.toFixed(1)}L</>}
                 </div>
                 {item.originalUnitPrice !== undefined && (
                   <div className="text-[10px] font-mono text-emerald-400">
