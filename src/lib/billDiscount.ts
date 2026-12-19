@@ -1,4 +1,5 @@
 import type { AppData, Invoice } from '@/types';
+import { isLiquorLineId } from '@/lib/exciseLink';
 
 export type DiscountMode = 'amount' | 'percent';
 
@@ -126,11 +127,18 @@ export function applyDiscountToDb(
   let items = inv.items;
   let discountAmount = 0;
   if (wantsDiscount) {
-    const grossPaise = items.reduce((s, it) => s + toPaise(it.total), 0);
+    // Liquor (pegs and bottles) is sold at its fixed price: a bill discount is shared only over the other items.
+    const eligible = items.map(it => !isLiquorLineId(it.beerId));
+    const grossPaise = items.reduce((s, it, i) => (eligible[i] ? s + toPaise(it.total) : s), 0);
+    if (grossPaise <= 0) return { error: 'A discount does not apply to liquor. This bill has no other items.' };
     const check = checkDiscount(fromPaise(grossPaise), input, ctx.isOwner);
     if (!check.ok) return { error: check.error };
-    const shares = allocateDiscount(items.map(it => it.total), check.amount);
-    items = items.map((it, i) => ({ ...it, total: fromPaise(toPaise(it.total) - toPaise(shares[i])) }));
+    const idx = items.map((_, i) => i).filter(i => eligible[i]);
+    const shares = allocateDiscount(idx.map(i => items[i].total), check.amount);
+    items = items.map((it, i) => {
+      const k = idx.indexOf(i);
+      return k === -1 ? it : { ...it, total: fromPaise(toPaise(it.total) - toPaise(shares[k])) };
+    });
     discountAmount = check.amount;
   }
 
@@ -143,7 +151,9 @@ export function applyDiscountToDb(
   }
 
   const newSubtotal = fromPaise(itemsPaise + toPaise(serviceAmount));
-  const newTax = Number((newSubtotal * db.settings.taxRate).toFixed(2));
+  // Tax is worked out on everything except liquor (its price is the final price).
+  const taxBasePaise = items.reduce((s, it) => (isLiquorLineId(it.beerId) ? s : s + toPaise(it.total)), 0) + toPaise(serviceAmount);
+  const newTax = Number((fromPaise(taxBasePaise) * db.settings.taxRate).toFixed(2));
   const newTotal = Number((newSubtotal + newTax).toFixed(2));
   const delta = fromPaise(toPaise(inv.total) - toPaise(newTotal));
 
