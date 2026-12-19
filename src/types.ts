@@ -89,6 +89,12 @@ export interface InvoiceItem {
   /** Happy Hour only: the normal rate, and the offer that lowered it. Absent when no offer applied. */
   originalUnitPrice?: number;
   happyHourName?: string;
+  /** Liquor line only (a peg or a bottle from the Excise brand list). */
+  exciseBrandId?: string;
+  /** Liquor line only: ml of the peg, 0 for a whole bottle. */
+  pegMl?: number;
+  /** Liquor line only: ml of the whole bottle of this brand. */
+  brandSizeMl?: number;
 }
 
 export interface Invoice {
@@ -117,6 +123,22 @@ export interface Invoice {
   serviceChargePct?: number;
   /** Present only on a free-drink (complimentary) bill. */
   complimentary?: ComplimentaryInfo;
+  /** Present only on a bill that has liquor: what was (or must be) written to Excise. */
+  excise?: ExciseBlock;
+}
+
+/** What a liquor bill does in Excise: the bottles to record, and the open-bottle ml before and after. */
+export interface ExciseBlock {
+  /** The phone that made the bill (only that phone sends it to Excise). */
+  device: string;
+  /** Excise date (YYYY-MM-DD) of the sale. */
+  date: string;
+  rows: { brand_id: string; bottles: number }[];
+  brands: { brandId: string; name: string; openBefore: number; openAfter: number }[];
+  /** pending = waiting to be sent, sending = being sent now, saved = in Excise, unsure = app closed while sending. */
+  state: 'pending' | 'sending' | 'saved' | 'unsure';
+  rowIds?: string[];
+  error?: string;
 }
 
 /** Details of a free-drink bill: why, who gave it, what the items would have sold for and what they cost. */
@@ -226,6 +248,12 @@ export interface CartItem {
   /** Happy Hour only: the normal rate, and the offer that lowered it. Absent when no offer applied. */
   originalUnitPrice?: number;
   happyHourName?: string;
+  /** Liquor line only (a peg or a bottle from the Excise brand list). */
+  exciseBrandId?: string;
+  /** Liquor line only: ml of the peg, 0 for a whole bottle. */
+  pegMl?: number;
+  /** Liquor line only: ml of the whole bottle of this brand. */
+  brandSizeMl?: number;
 }
 
 export interface KotItem {
@@ -237,6 +265,14 @@ export interface KotItem {
   /** Happy Hour only: the normal rate, and the offer that lowered it. Absent when no offer applied. */
   originalUnitPrice?: number;
   happyHourName?: string;
+  /** Liquor line only (a peg or a bottle from the Excise brand list). */
+  exciseBrandId?: string;
+  /** Liquor line only: ml of the peg, 0 for a whole bottle. */
+  pegMl?: number;
+  /** Liquor line only: ml of the whole bottle of this brand. */
+  brandSizeMl?: number;
+  /** Liquor line only: what one peg or bottle costs you (rupees), for profit. */
+  unitCost?: number;
 }
 
 export interface DiningTable {
@@ -329,7 +365,7 @@ export interface HappyHourRule {
   /** percent = % off, flat = rupees off each, fixed = every item costs this much. */
   discountType: 'percent' | 'flat' | 'fixed';
   value: number;
-  appliesTo: 'all' | 'beers' | 'cocktails' | 'menu' | 'items';
+  appliesTo: 'all' | 'beers' | 'cocktails' | 'menu' | 'liquor' | 'items';
   /** Used only when appliesTo is 'items': keg ids, cocktail recipe ids and/or menu item ids. */
   itemIds: string[];
   active: boolean;
@@ -362,7 +398,7 @@ export interface AppData {
 export type ViewId =
   | 'dashboard' | 'pos' | 'billing' | 'customers' | 'expenses'
   | 'inventory' | 'suppliers' | 'payments' | 'profitloss'
-  | 'reports' | 'backup' | 'owner' | 'insights' | 'settings' | 'staff' | 'gst' | 'tableskot' | 'excise' | 'bank' | 'export' | 'activity' | 'returns' | 'stockaudit' | 'cocktails' | 'happyhour' | 'complimentary' | 'cancels' | 'privacy' | 'menu';
+  | 'reports' | 'backup' | 'owner' | 'insights' | 'settings' | 'staff' | 'gst' | 'tableskot' | 'excise' | 'bank' | 'export' | 'activity' | 'returns' | 'stockaudit' | 'cocktails' | 'happyhour' | 'complimentary' | 'cancels' | 'privacy' | 'menu' | 'liquorlink';
 
 export type ModalId =
   | 'purchase' | 'supplier' | 'payment' | 'customer' | 'beer'
