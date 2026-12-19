@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
 import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings, Recipe, RecipeIngredient, HappyHourRule, CompSettings, ItemCancel, PrivacyContact, MenuItem } from './types';
 import { loadState, saveState, resetToSample, clearAllData, bootFromIdb } from './data';
 import { genId, genInvoiceNo, genReceiptNo, genPoNo, todayStr } from './utils';
@@ -8,6 +8,11 @@ import { applyDiscountToDb, type DiscountInput } from './lib/billDiscount';
 import { resolveLinePrice, withLinePrice, validateRule } from './lib/happyHour';
 import { MAX_CANCELS } from './lib/itemCancels';
 import { eraseCustomer } from './lib/privacy';
+import {
+  buildLiquorLine, canReverse, deviceId, liquorLineId, exciseDateFor, flushExcise, getStockLeft, isLiquorLineId, linesToPlanLines,
+  makeExciseBlock, makePlans, nonLiquorTotal, readCutoffHour, readDeletes, readOpen, restoreOpen, stockWarning, writeDeletes,
+  writeOpen, type LiquorPick,
+} from './lib/exciseLink';
 import { applyMenuStock, buildMenuLine, isMenuLineId, menuItemFor, menuLineId, menuShortage, validateMenuItem } from './lib/menuItems';
 import { buildComplimentaryInvoice, cartValue, checkComplimentary, getCompSettings, staffCompValueToday } from './lib/complimentary';
 import { applyRecipeStock, buildRecipeLine, isRecipeLineId, recipeIsValid, recipeLineId, ticketShortage } from './lib/cocktails';
@@ -71,7 +76,7 @@ export interface HappyHourInput {
   end: string;
   discountType: 'percent' | 'flat' | 'fixed';
   value: number;
-  appliesTo: 'all' | 'beers' | 'cocktails' | 'menu' | 'items';
+  appliesTo: 'all' | 'beers' | 'cocktails' | 'menu' | 'liquor' | 'items';
   itemIds: string[];
   active: boolean;
 }
@@ -97,6 +102,10 @@ export type ReturnBuild =
 // Works out what a return does, without changing anything. The same function is used for the preview,
 // the check before saving, and the real change, so they can never disagree.
 export function buildReturn(db: AppData, invoiceId: string, req: { beerId: string; qty: number }[]): ReturnBuild {
+  // Liquor cannot be returned piece by piece: the Excise record would no longer match. Cancel the whole bill instead.
+  if (req.some(r => isLiquorLineId(r.beerId))) {
+    return { error: 'Liquor (pegs and bottles) cannot be returned here, because the Excise record must stay correct. Cancel the whole bill instead.' };
+  }
   const inv = db.invoices.find(i => i.id === invoiceId);
   if (!inv) return { error: 'This bill was not found. It may already be cancelled.' };
   if (inv.gst) {
@@ -376,10 +385,11 @@ function buildInvoiceGst(
       const tap = menuItemFor(item.beerId, menuItems) ?? taps.find(t => t.id === item.beerId);
       return {
         description: item.beerName,
-        hsnSac: resolveHsn(tap?.hsnCode, settings),
+        // Liquor (pegs and bottles) is outside GST here: the price is the final price.
+        hsnSac: isLiquorLineId(item.beerId) ? '2208' : resolveHsn(tap?.hsnCode, settings),
         quantity: item.qty,
         unitPrice: item.unitPrice,
-        gstRate: resolveGstRate(tap?.gstRate, settings),
+        gstRate: isLiquorLineId(item.beerId) ? 0 : resolveGstRate(tap?.gstRate, settings),
         unit: 'NOS',
       };
     });
@@ -394,7 +404,7 @@ function buildInvoiceGst(
     customerType: supplyType,
     lines: lineInputs.map((line, index) => ({
       hsnSac: line.hsnSac,
-      gstRateConfigured: typeof (menuItemFor(items[index]?.beerId ?? '', menuItems) ?? taps.find(t => t.id === items[index]?.beerId))?.gstRate === 'number' || settings.defaultTaxConfirmed,
+      gstRateConfigured: isLiquorLineId(items[index]?.beerId) || typeof (menuItemFor(items[index]?.beerId ?? '', menuItems) ?? taps.find(t => t.id === items[index]?.beerId))?.gstRate === 'number' || settings.defaultTaxConfirmed,
     })),
   });
 
@@ -463,6 +473,9 @@ interface StoreContextValue {
   processComplimentary: (input: { reason: string; guest?: string }, isOwner: boolean) => { ok: boolean; message: string; invoiceId?: string };
   saveCompSettings: (patch: Partial<CompSettings>) => void;
   logItemCancels: (entries: ItemCancel[]) => void;
+  addLiquorToCart: (pick: LiquorPick) => void;
+  flushExciseNow: () => Promise<void>;
+  fixUnsureExcise: (invoiceId: string, action: 'saved' | 'resend') => void;
   recordCustomerConsent: (id: string) => void;
   deleteCustomerData: (id: string) => { ok: boolean; message: string };
   savePrivacyContact: (patch: Partial<PrivacyContact>) => void;
@@ -617,7 +630,43 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setCart(next);
   }, [cart, db.menuItems, db.happyHours]);
 
+  // Adds one peg or bottle of a liquor brand (from the Excise brand list) to the ticket.
+  const addLiquorToCart = useCallback((pick: LiquorPick) => {
+    const lineId = liquorLineId(pick.brandId, pick.kind, pick.ml);
+    const existing = cart.find(i => i.beerId === lineId);
+    const hhPrice = resolveLinePrice(db.happyHours, { beerId: lineId, unitPrice: pick.price }, pick.price);
+    const next = existing
+      ? cart.map(i => (i.beerId === lineId ? buildLiquorLine(pick, i.qty + 1, hhPrice) : i))
+      : [...cart, buildLiquorLine(pick, 1, hhPrice)];
+    // Same as the Excise Counter: warn when the Excise stock is not enough, but you can still go ahead.
+    const warn = stockWarning(makePlans(linesToPlanLines(next), readOpen()), getStockLeft);
+    if (warn && !confirm(`${warn} Add anyway?`)) return;
+    setCart(next);
+  }, [cart, db.happyHours]);
+
   const updateCartQty = useCallback((beerId: string, delta: number) => {
+    // Liquor (pegs and bottles)
+    if (isLiquorLineId(beerId)) {
+      const item = cart.find(i => i.beerId === beerId);
+      if (!item) return;
+      const newQty = item.qty + delta;
+      if (newQty <= 0) {
+        setCart(cart.filter(i => i.beerId !== beerId));
+        return;
+      }
+      const perCost = item.qty > 0 ? item.costTotal / item.qty : 0;
+      const next = cart.map(i =>
+        i.beerId === beerId
+          ? { ...i, qty: newQty, total: Math.round(i.unitPrice * newQty * 100) / 100, costTotal: Math.round(perCost * newQty * 100) / 100 }
+          : i,
+      );
+      if (delta > 0) {
+        const warn = stockWarning(makePlans(linesToPlanLines(next), readOpen()), getStockLeft);
+        if (warn && !confirm(`${warn} Add anyway?`)) return;
+      }
+      setCart(next);
+      return;
+    }
     // Menu items (food etc.) are handled here too.
     if (isMenuLineId(beerId)) {
       const item = cart.find(i => i.beerId === beerId);
@@ -697,6 +746,94 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setCartCustomerId(customerId);
   }, []);
 
+  // ----- Excise link: sending the Excise entries of liquor bills (only the bills this phone made) -----
+  const dbRef = useRef(db);
+  dbRef.current = db;
+  const inFlight = useRef<Set<string>>(new Set());
+  // Bills already handed to Excise in this session. Their state on screen may be a moment behind, so this
+  // list (not the screen state) is what stops the same bill from being sent twice.
+  const sentOnce = useRef<Set<string>>(new Set());
+
+  const exciseFlush = useCallback(async () => {
+    const dev = deviceId();
+    // A bill left "sending" by an earlier session is not sure: it may or may not have reached Excise.
+    const stale = dbRef.current.invoices.filter(i => i.excise?.state === 'sending' && i.excise.device === dev && !inFlight.current.has(i.id));
+    if (stale.length > 0) {
+      const ids = new Set(stale.map(i => i.id));
+      setDb(prev => ({
+        ...prev,
+        invoices: prev.invoices.map(i =>
+          ids.has(i.id) && i.excise
+            ? { ...i, excise: { ...i.excise, state: 'unsure' as const, error: 'The app closed while sending. Check Excise > Daily sales.' } }
+            : i,
+        ),
+      }));
+    }
+    const res = await flushExcise(dbRef.current.invoices.filter(i => !sentOnce.current.has(i.id)), dev, id => {
+      inFlight.current.add(id);
+      sentOnce.current.add(id);
+      setDb(prev => ({
+        ...prev,
+        invoices: prev.invoices.map(i => (i.id === id && i.excise ? { ...i, excise: { ...i.excise, state: 'sending' as const } } : i)),
+      }));
+    });
+    if (res.updates.length > 0) {
+      setDb(prev => ({
+        ...prev,
+        invoices: prev.invoices.map(i => {
+          const u = res.updates.find(x => x.invoiceId === i.id);
+          if (!u || !i.excise) return i;
+          const { error: _old, ...rest } = i.excise;
+          return { ...i, excise: { ...rest, state: u.state, ...(u.rowIds ? { rowIds: u.rowIds } : {}), ...(u.error ? { error: u.error } : {}) } };
+        }),
+      }));
+      res.updates.forEach(u => {
+        inFlight.current.delete(u.invoiceId);
+        // A failed send may be tried again; a sent or unsure bill must never be sent again by itself.
+        if (u.state === 'pending') sentOnce.current.delete(u.invoiceId);
+      });
+    }
+  }, []);
+
+  const scheduleExciseFlush = useCallback(() => {
+    setTimeout(() => {
+      void exciseFlush();
+    }, 300);
+  }, [exciseFlush]);
+
+  useEffect(() => {
+    const tick = () => {
+      void exciseFlush();
+    };
+    const timer = setInterval(tick, 30000);
+    const first = setTimeout(tick, 3000);
+    window.addEventListener('online', tick);
+    return () => {
+      clearInterval(timer);
+      clearTimeout(first);
+      window.removeEventListener('online', tick);
+    };
+  }, [exciseFlush]);
+
+  // The owner decides what to do with a bill whose Excise entry is not sure.
+  const fixUnsureExcise = useCallback(
+    (invoiceId: string, action: 'saved' | 'resend') => {
+      setDb(prev => ({
+        ...prev,
+        invoices: prev.invoices.map(i => {
+          if (i.id !== invoiceId || i.excise?.state !== 'unsure') return i;
+          const { error: _old, ...rest } = i.excise;
+          return { ...i, excise: { ...rest, state: action === 'saved' ? ('saved' as const) : ('pending' as const), ...(action === 'saved' ? { rowIds: [] } : {}) } };
+        }),
+      }));
+      if (action === 'resend') {
+        sentOnce.current.delete(invoiceId);
+        scheduleExciseFlush();
+      }
+    },
+    [scheduleExciseFlush],
+  );
+
   const processCheckout = useCallback((method: 'Cash' | 'Card' | 'Tab'): string | null => {
     if (cart.length === 0) {
       alert('Ticket is empty! Please add items first.');
@@ -712,7 +849,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     const gst = buildInvoiceGst(cart, db.taps, custObj, db.menuItems);
     const subtotal = gst ? gst.taxableTotal : cart.reduce((acc, i) => acc + i.total, 0);
-    const tax = gst ? gst.taxTotal : Number((cart.reduce((acc, i) => acc + i.total, 0) * db.settings.taxRate).toFixed(2));
+    // In simple tax mode, liquor is not taxed on top (its price is the final price).
+    const tax = gst ? gst.taxTotal : Number((nonLiquorTotal(cart) * db.settings.taxRate).toFixed(2));
     const total = gst ? gst.grandTotal : Number((subtotal + tax).toFixed(2));
 
 
@@ -727,6 +865,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     const isPaid = method !== 'Tab';
     const invoiceId = genId('inv');
+    // Liquor on the bill: work out its Excise entry now and use up the open-bottle ml on this phone.
+    const exciseRes = makeExciseBlock(cart, readOpen(), exciseDateFor(new Date(), readCutoffHour()), deviceId());
+    if (exciseRes) writeOpen(exciseRes.nextOpen);
     const newInvoice: Invoice = {
       id: invoiceId,
       invoiceNo: genInvoiceNo(),
@@ -742,6 +883,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       status: isPaid ? 'Paid' : 'Unpaid',
       timestamp: new Date().toISOString(),
       ...(gst ? { gst } : {}),
+      ...(exciseRes ? { excise: exciseRes.block } : {}),
     };
 
     setDb(prev => {
@@ -775,8 +917,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     setCart([]);
     setCartCustomerId('');
+    if (exciseRes) scheduleExciseFlush();
     return invoiceId;
-  }, [cart, cartCustomerId, db.customers, db.settings.taxRate]);
+  }, [cart, cartCustomerId, db.customers, db.settings.taxRate, db.taps, db.menuItems, scheduleExciseFlush]);
 
   // Gives the current ticket away free (complimentary). Not a sale: no GST, nothing added to cash/card/tab.
   const processComplimentary = useCallback(
@@ -802,6 +945,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         by: whoAmI(),
         byOwner: isOwner,
       });
+      // A free peg or bottle is still liquor that left the bar: it goes to Excise like a sale.
+      const exciseRes = makeExciseBlock(cart, readOpen(), exciseDateFor(new Date(), readCutoffHour()), deviceId());
+      if (exciseRes) {
+        writeOpen(exciseRes.nextOpen);
+        invoice.excise = exciseRes.block;
+      }
       const lines = cart;
       setDb(prev => ({
         ...prev,
@@ -819,9 +968,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }));
       setCart([]);
       setCartCustomerId('');
+      if (exciseRes) scheduleExciseFlush();
       return { ok: true, message: 'Free drink bill saved.', invoiceId: invoice.id };
     },
-    [cart, cartCustomerId, db.customers, db.invoices, db.compSettings],
+    [cart, cartCustomerId, db.customers, db.invoices, db.compSettings, scheduleExciseFlush],
   );
 
   const saveCompSettings = useCallback((patch: Partial<CompSettings>) => {
@@ -917,11 +1067,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const processTableCheckout = useCallback((items: CartItem[], method: 'Cash' | 'Card'): string | null => {
     if (items.length === 0) return null;
     const invoiceId = genId('inv');
+    // Liquor on the bill: work out its Excise entry now and use up the open-bottle ml on this phone.
+    const exciseRes = makeExciseBlock(items, readOpen(), exciseDateFor(new Date(), readCutoffHour()), deviceId());
+    if (exciseRes) writeOpen(exciseRes.nextOpen);
     setDb(prev => {
       const gst = buildInvoiceGst(items, prev.taps, undefined, prev.menuItems);
       const rawSubtotal = items.reduce((sum, item) => sum + item.total, 0);
       const subtotal = gst ? gst.taxableTotal : rawSubtotal;
-      const tax = gst ? gst.taxTotal : Number((rawSubtotal * prev.settings.taxRate).toFixed(2));
+      // In simple tax mode, liquor is not taxed on top (its price is the final price).
+      const tax = gst ? gst.taxTotal : Number((nonLiquorTotal(items) * prev.settings.taxRate).toFixed(2));
       const total = gst ? gst.grandTotal : Number((subtotal + tax).toFixed(2));
       const invoice: Invoice = {
         id: invoiceId,
@@ -938,6 +1092,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         status: 'Paid',
         timestamp: new Date().toISOString(),
         ...(gst ? { gst } : {}),
+        ...(exciseRes ? { excise: exciseRes.block } : {}),
       };
       return {
         ...prev,
@@ -953,8 +1108,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         invoices: [...prev.invoices, invoice],
       };
     });
+    if (exciseRes) scheduleExciseFlush();
     return invoiceId;
-  }, []);
+  }, [scheduleExciseFlush]);
 
   const saveRecipe = useCallback((data: RecipeInput): { ok: boolean; message: string } => {
     const name = data.name.trim();
@@ -1270,6 +1426,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         message: `This udhaar bill already has ₹${inv.paidAmount.toFixed(2)} paid against it, so it cannot be cancelled here. Keep the bill and settle it with the customer.`,
       };
     }
+    // Liquor on the bill: the Excise entry can be taken back only when nothing else has changed since.
+    if (inv.excise) {
+      const chk = canReverse(inv.excise, readOpen(), deviceId());
+      if (!chk.ok) return { ok: false, message: chk.error };
+    }
     const saved = addVoidEntry({
       id: inv.id,
       invoiceNo: inv.invoiceNo,
@@ -1284,9 +1445,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!saved) {
       return { ok: false, message: 'Could not save the cancel record on this phone, so the bill was not cancelled.' };
     }
+    if (inv.excise) {
+      // Give the open-bottle ml back, and remove the Excise rows that were already sent.
+      writeOpen(restoreOpen(inv.excise, readOpen()));
+      const sent = inv.excise.state === 'saved' ? (inv.excise.rowIds ?? []) : [];
+      if (sent.length > 0) {
+        writeDeletes([...readDeletes(), ...sent]);
+        scheduleExciseFlush();
+      }
+    }
     setDb(prev => applyVoid(prev, invoiceId));
     return { ok: true, message: `Bill ${inv.invoiceNo} cancelled.` };
-  }, [db]);
+  }, [db, scheduleExciseFlush]);
 
   // Takes some items back from a bill. The record is saved first; only then does the bill change.
   const returnItems = useCallback((invoiceId: string, lines: { beerId: string; qty: number }[], reason: string): { ok: boolean; message: string } => {
@@ -1359,7 +1529,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const value: StoreContextValue = {
     db, cart, currentView, modal, navigate, openModal, closeModal,
-    clearCart, addToCart, addRecipeToCart, addMenuItemToCart, saveMenuItem, deleteMenuItem, adjustMenuStock, saveRecipe, deleteRecipe, saveHappyHour, deleteHappyHour, processComplimentary, saveCompSettings, logItemCancels, recordCustomerConsent, deleteCustomerData, savePrivacyContact, updateCartQty, setCartCustomer, cartCustomerId,
+    clearCart, addToCart, addRecipeToCart, addMenuItemToCart, saveMenuItem, deleteMenuItem, adjustMenuStock, saveRecipe, deleteRecipe, saveHappyHour, deleteHappyHour, processComplimentary, saveCompSettings, logItemCancels, addLiquorToCart, flushExciseNow: exciseFlush, fixUnsureExcise, recordCustomerConsent, deleteCustomerData, savePrivacyContact, updateCartQty, setCartCustomer, cartCustomerId,
     processCheckout, processTableCheckout, quickPour, saveCustomer, saveBeer, saveSupplier,
     saveExpense, deleteExpense, savePurchase, savePayment, voidInvoice, returnItems, applyDiscount,
     restoreData, loadSample, clearAll,
