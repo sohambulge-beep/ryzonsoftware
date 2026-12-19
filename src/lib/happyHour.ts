@@ -1,6 +1,7 @@
 import type { HappyHourRule } from '@/types';
 import { isRecipeLineId } from '@/lib/cocktails';
 import { isMenuLineId, menuIdOf } from '@/lib/menuItems';
+import { isLiquorLineId } from '@/lib/exciseLink';
 
 /**
  * Happy Hour / time-based pricing.
@@ -72,11 +73,16 @@ const stripRecipePrefix = (id: string) => (isRecipeLineId(id) ? id.slice(4) : is
 export function ruleAppliesTo(rule: HappyHourRule, itemId: string): boolean {
   const cocktail = isRecipeLineId(itemId);
   const menu = isMenuLineId(itemId);
+  const liquor = isLiquorLineId(itemId);
   switch (rule.appliesTo) {
     case 'all':
-      return true;
+      // Liquor (pegs and bottles) is sold at the fixed price. Only a rule that names liquor can change it,
+      // because selling liquor below its price may not be allowed in your state.
+      return !liquor;
     case 'beers':
-      return !cocktail && !menu;
+      return !cocktail && !menu && !liquor;
+    case 'liquor':
+      return liquor;
     case 'cocktails':
       return cocktail;
     case 'menu':
@@ -159,14 +165,16 @@ export function ruleSummary(rule: HappyHourRule): string {
         : `fixed price ₹${rule.value}`;
   const scope =
     rule.appliesTo === 'all'
-      ? 'everything'
+      ? 'everything except liquor'
       : rule.appliesTo === 'beers'
         ? 'all beers'
         : rule.appliesTo === 'cocktails'
           ? 'all cocktails'
           : rule.appliesTo === 'menu'
             ? 'all food and menu items'
-            : `${(rule.itemIds ?? []).length} selected item(s)`;
+            : rule.appliesTo === 'liquor'
+              ? 'all liquor (pegs and bottles)'
+              : `${(rule.itemIds ?? []).length} selected item(s)`;
   return `${days} • ${fmt12(rule.start)} - ${fmt12(rule.end)} • ${what} on ${scope}`;
 }
 
