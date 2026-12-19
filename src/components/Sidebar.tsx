@@ -34,6 +34,7 @@ const NAV_ITEMS: {
       { id: 'inventory', label: 'Stock & Kegs', icon: 'fa-solid fa-boxes-stacked' },
       { id: 'stockaudit', label: 'Stock Audit', icon: 'fa-solid fa-clipboard-check', iconClass: 'text-amber-400' },
       { id: 'menu', label: 'Menu Items', icon: 'fa-solid fa-utensils', iconClass: 'text-lime-400' },
+      { id: 'liquorlink', label: 'Liquor & Excise Link', icon: 'fa-solid fa-wine-bottle', iconClass: 'text-purple-400' },
       { id: 'cocktails', label: 'Cocktail Recipes', icon: 'fa-solid fa-martini-glass-citrus', iconClass: 'text-pink-400' },
       { id: 'happyhour', label: 'Happy Hour', icon: 'fa-solid fa-clock', iconClass: 'text-emerald-400' },
       { id: 'complimentary', label: 'Free Drinks', icon: 'fa-solid fa-gift', iconClass: 'text-rose-400' },
