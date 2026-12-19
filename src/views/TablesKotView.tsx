@@ -5,6 +5,11 @@ import type { DiningTable, TableOrder, KotItem, KotRecord } from '@/types';
 import { bestOffer, resolveLinePrice, withLinePrice } from '@/lib/happyHour';
 import { hasUnsentChanges, mergeKotItems, moveTargets } from '@/lib/tableMove';
 import { isMenuLineId, menuItemFor, menuLineId, menuShortage } from '@/lib/menuItems';
+import { useLiquorCatalog } from '@/lib/useLiquorCatalog';
+import {
+  buildLiquorLine, getStockLeft, isLiquorLineId, linesToPlanLines, makePlans, nonLiquorTotal, pieceCost, readOpen, stockWarning,
+  type LiquorBrand,
+} from '@/lib/exciseLink';
 import { CANCEL_REASONS, buildCancelEntries, reasonOk, removedItems } from '@/lib/itemCancels';
 import { whoAmI } from '@/lib/voidLog';
 import { genId } from '@/utils';
@@ -158,6 +163,16 @@ export function TablesKotView() {
       setDraft(prev => prev.filter(i => i.beerId !== beerId));
       return;
     }
+    if (isLiquorLineId(beerId)) {
+      const nextDraft = draft.map(i => (i.beerId === beerId ? { ...i, qty } : i));
+      const grew = qty > (draft.find(i => i.beerId === beerId)?.qty ?? 0);
+      if (grew) {
+        const warn = stockWarning(makePlans(linesToPlanLines(nextDraft as any), readOpen()), getStockLeft);
+        if (warn && !confirm(`${warn} Add anyway?`)) return;
+      }
+      setDraft(nextDraft);
+      return;
+    }
     if (isMenuLineId(beerId)) {
       const item = menuItemFor(beerId, db.menuItems);
       const short = menuShortage([{ beerId, qty }], db.menuItems);
@@ -193,24 +208,47 @@ export function TablesKotView() {
   };
 
   const subtotal = draft.reduce((s, i) => s + i.qty * i.unitPrice, 0);
-  const tax = Number((subtotal * db.settings.taxRate).toFixed(2));
+  // Liquor (pegs and bottles) is sold at its fixed price: no discount on it and no tax added on top.
+  const eligibleTotal = nonLiquorTotal(draft.map(i => ({ beerId: i.beerId, total: i.qty * i.unitPrice })));
+  const tax = Number((eligibleTotal * db.settings.taxRate).toFixed(2));
   const total = Number((subtotal + tax).toFixed(2));
 
   // The final bill: items, minus discount, plus service charge, then tax on that. Not offered on GST bills yet.
   const gstOn = readCachedGstSettings().gstEnabled;
-  const discountCheck = discount && !gstOn ? checkDiscount(subtotal, discount, isOwner) : null;
+  const discountCheck = discount && !gstOn ? checkDiscount(eligibleTotal, discount, isOwner) : null;
   const discountAmount = discountCheck && discountCheck.ok ? discountCheck.amount : 0;
   const netSubtotal = Number((subtotal - discountAmount).toFixed(2));
   const serviceCheck = serviceCharge && !gstOn ? checkServiceCharge(netSubtotal, serviceCharge) : null;
   const serviceAmount = serviceCheck && serviceCheck.ok ? serviceCheck.amount : 0;
   const billTaxable = Number((netSubtotal + serviceAmount).toFixed(2));
-  const billTax = Number((billTaxable * db.settings.taxRate).toFixed(2));
+  const billTax = Number((((eligibleTotal - discountAmount) + serviceAmount) * db.settings.taxRate).toFixed(2));
   const billTotal = Number((billTaxable + billTax).toFixed(2));
 
   const filteredTaps = useMemo(() => {
     const q = search.toLowerCase();
     return db.taps.filter(t => t.name.toLowerCase().includes(q) || t.brewery.toLowerCase().includes(q) || t.style.toLowerCase().includes(q));
   }, [db.taps, search]);
+
+  // Liquor (pegs and bottles) from the Excise brand list
+  const liquor = useLiquorCatalog(db.invoices);
+  const filteredLiquor = useMemo(() => {
+    const q = search.toLowerCase();
+    return liquor.catalog.filter(b => b.name.toLowerCase().includes(q) || (b.category ?? '').toLowerCase().includes(q));
+  }, [liquor.catalog, search]);
+
+  const addLiquor = (b: LiquorBrand, kind: 'peg' | 'bottle', ml: number, price: number) => {
+    const pick = { brandId: b.brandId, name: b.name, sizeMl: b.sizeMl, kind, ml, price, cost: b.cost };
+    const line = buildLiquorLine(pick, 1);
+    const lineId = line.beerId;
+    const existing = draft.find(i => i.beerId === lineId);
+    const nextDraft = existing
+      ? draft.map(i => (i.beerId === lineId ? { ...i, qty: i.qty + 1 } : i))
+      : [...draft, { beerId: lineId, beerName: line.beerName, qty: 1, unitPrice: price, exciseBrandId: b.brandId, pegMl: line.pegMl, brandSizeMl: b.sizeMl, unitCost: pieceCost(pick) }];
+    // Same as the Excise Counter: warn when the Excise stock is not enough, but you can still go ahead.
+    const warn = stockWarning(makePlans(linesToPlanLines(nextDraft as any), readOpen()), getStockLeft);
+    if (warn && !confirm(`${warn} Add anyway?`)) return;
+    setDraft(nextDraft);
+  };
 
   const filteredMenu = useMemo(() => {
     const q = search.toLowerCase();
@@ -409,9 +447,14 @@ export function TablesKotView() {
           beerName: i.beerName,
           qty: i.qty,
           unitPrice: i.unitPrice,
-          litersTotal: isMenuLineId(i.beerId) ? 0 : i.qty * 0.5,
-          costTotal: isMenuLineId(i.beerId) ? i.qty * (menuItem?.cost ?? 0) : i.qty * 0.5 * (tap?.costPerLiter ?? 0),
+          litersTotal: isMenuLineId(i.beerId) || isLiquorLineId(i.beerId) ? 0 : i.qty * 0.5,
+          costTotal: isLiquorLineId(i.beerId)
+            ? i.qty * (i.unitCost ?? 0)
+            : isMenuLineId(i.beerId)
+              ? i.qty * (menuItem?.cost ?? 0)
+              : i.qty * 0.5 * (tap?.costPerLiter ?? 0),
           total: i.qty * i.unitPrice,
+          ...(isLiquorLineId(i.beerId) ? { exciseBrandId: i.exciseBrandId, pegMl: i.pegMl, brandSizeMl: i.brandSizeMl } : {}),
           ...(i.originalUnitPrice !== undefined ? { originalUnitPrice: i.originalUnitPrice, happyHourName: i.happyHourName } : {}),
         };
       });
@@ -709,6 +752,35 @@ export function TablesKotView() {
                               </button>
                             );
                           })}
+                        </div>
+                      </>
+                    )}
+                    {filteredLiquor.length > 0 && (
+                      <>
+                        <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-mono mt-3 mb-1.5">
+                          Liquor {liquor.offline && <span className="text-amber-300 normal-case">(no internet: last saved stock)</span>}
+                        </div>
+                        <div className="space-y-1.5 max-h-52 overflow-y-auto scrollbar-thin pr-1">
+                          {filteredLiquor.map(b => (
+                            <div key={b.brandId} className="p-2 rounded-lg border border-zinc-800 bg-zinc-950/70 text-[11px]">
+                              <div className="flex justify-between gap-2">
+                                <span className="font-bold text-zinc-200 truncate">{b.name} <span className="text-zinc-500">{b.sizeMl}ml</span></span>
+                                <span className={`font-mono ${b.left <= 0 && b.openMl <= 0 ? 'text-red-400' : 'text-zinc-500'}`}>{b.left}{b.openMl > 0 ? ` +${b.openMl}ml` : ''}</span>
+                              </div>
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {b.pegs.map(p => (
+                                  <button key={p.ml} type="button" disabled={p.price <= 0} onClick={() => addLiquor(b, 'peg', p.ml, p.price)}
+                                    className="px-2 py-1 rounded bg-purple-600/20 hover:bg-purple-600/40 disabled:opacity-40 border border-purple-500/30 text-purple-100 font-semibold">
+                                    {p.ml}ml {fmtMoney(p.price)}
+                                  </button>
+                                ))}
+                                <button type="button" disabled={b.bottlePrice <= 0} onClick={() => addLiquor(b, 'bottle', 0, b.bottlePrice)}
+                                  className="px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/40 disabled:opacity-40 border border-amber-500/30 text-amber-100 font-semibold">
+                                  Bottle {fmtMoney(b.bottlePrice)}
+                                </button>
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       </>
                     )}
