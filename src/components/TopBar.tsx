@@ -26,6 +26,7 @@ const TITLES: Record<ViewId, { title: string; subtitle: string }> = {
     export: { title: 'Export', subtitle: 'Download your business data as CSV' },
     activity: { title: 'Activity log', subtitle: 'History of excise and bank changes' },
     stockaudit: { title: 'Stock Audit', subtitle: 'Compare the real litres in each keg with the software and see the shortage' },
+    liquorlink: { title: 'Liquor & Excise Link', subtitle: 'Liquor sold in the bill is written to Excise: sending status, cost per bottle and the Excise day' },
     menu: { title: 'Menu Items', subtitle: 'Food, snacks and anything sold by the piece: price, cost, stock and GST rate' },
     privacy: { title: 'Privacy & Consent', subtitle: 'Customer consent, data requests and the privacy notice for your bar' },
     cancels: { title: 'Cancelled Items', subtitle: 'Items removed after the kitchen order was sent: reason and who removed them' },
