@@ -1,5 +1,6 @@
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { runEventSync } from "../lib/eventSync";
+import { cfgErrorHelp, runCfgSync } from "../lib/cfgSync";
 
 const FIRST_MS = 20000;
 const EVERY_MS = 30000;
@@ -19,6 +20,8 @@ class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
 
 function Inner() {
   const [failedMsg, setFailedMsg] = useState("");
+  // The shared settings (recipes, Happy Hour, menu, prices...) have their own message, so a problem there never stops the main merge.
+  const [cfgFailedMsg, setCfgFailedMsg] = useState("");
   const [okText, setOkText] = useState("");
   const [hidden, setHidden] = useState(false);
   const failuresRef = useRef(0);
@@ -41,6 +44,17 @@ function Inner() {
       failuresRef.current += 1;
       nextAllowedRef.current = Date.now() + Math.min(MAX_BACKOFF_MS, 30000 * 2 ** (failuresRef.current - 1));
       setFailedMsg(e?.message ?? String(e));
+    }
+    try {
+      const c = await runCfgSync();
+      setCfgFailedMsg("");
+      if (c.applied > 0) {
+        setOkText(`${c.applied} setting change(s) from the other phone were added here.`);
+        if (okTimerRef.current) clearTimeout(okTimerRef.current);
+        okTimerRef.current = setTimeout(() => setOkText(""), OK_SHOW_MS);
+      }
+    } catch (e: any) {
+      setCfgFailedMsg(cfgErrorHelp(e?.message ?? String(e)));
     }
   }, []);
 
@@ -77,6 +91,9 @@ function Inner() {
   if (failedMsg) {
     color = "#ef4444";
     text = `Two-phone merge could not run: ${failedMsg}. Will retry.`;
+  } else if (cfgFailedMsg) {
+    color = "#f59e0b";
+    text = `Shared settings could not sync: ${cfgFailedMsg}. Bills and stock still sync.`;
   } else if (okText) {
     text = okText;
   } else {
