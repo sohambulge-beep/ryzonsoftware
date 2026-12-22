@@ -7,6 +7,7 @@ import { addReturnEntry, type ReturnLine } from './lib/salesReturnLog';
 import { applyDiscountToDb, type DiscountInput } from './lib/billDiscount';
 import { resolveLinePrice, withLinePrice, validateRule } from './lib/happyHour';
 import { MAX_CANCELS } from './lib/itemCancels';
+import { queueStockDelta, type CfgEvent } from './lib/cfgCore';
 import { eraseCustomer } from './lib/privacy';
 import {
   buildLiquorLine, canReverse, deviceId, liquorLineId, exciseDateFor, flushExcise, getStockLeft, isLiquorLineId, linesToPlanLines,
@@ -89,7 +90,67 @@ export interface PosEvent {
 }
 
 // The merge screen lives outside this provider, so it hands the other phone's records over through this bridge.
-export const storeBridge: { merge: ((events: PosEvent[]) => void) | null } = { merge: null };
+export const storeBridge: { merge: ((events: PosEvent[]) => void) | null; mergeCfg: ((events: CfgEvent[]) => void) | null } = {
+  merge: null,
+  mergeCfg: null,
+};
+
+// ---- Shared settings: what a change made on the OTHER phone does here (see lib/cfgCore.ts) ----
+type RecordList = 'recipes' | 'happyHours' | 'menuItems' | 'taps' | 'customers';
+
+function applyRecordEvent(db: AppData, list: RecordList, ev: CfgEvent, keepLocal: (local: any, incoming: any) => any): AppData {
+  const arr: any[] = Array.isArray((db as any)[list]) ? (db as any)[list] : [];
+  const at = arr.findIndex(x => x?.id === ev.id);
+  if (ev.del) return at === -1 ? db : { ...db, [list]: arr.filter(x => x?.id !== ev.id) };
+  const data = ev.data;
+  if (!data || typeof data !== 'object' || data.id !== ev.id) return db;
+  if (at === -1) {
+    // A keg or a customer is created by the two-phone merge itself; only its later changes come through here.
+    return list === 'taps' || list === 'customers' ? db : { ...db, [list]: [...arr, data] };
+  }
+  const merged = keepLocal(arr[at], data);
+  return { ...db, [list]: arr.map((x, i) => (i === at ? merged : x)) };
+}
+
+export function applyCfgEvent(db: AppData, ev: CfgEvent): AppData {
+  if (!ev || typeof ev !== 'object' || typeof ev.id !== 'string') return db;
+  switch (ev.entity) {
+    case 'recipe':
+      return applyRecordEvent(db, 'recipes', ev, (_l, d) => d);
+    case 'happyHour':
+      return applyRecordEvent(db, 'happyHours', ev, (_l, d) => d);
+    // Counters stay as they are here: stock and money owed are changed by bills, never by a copy of the settings.
+    case 'menuItem':
+      return applyRecordEvent(db, 'menuItems', ev, (l, d) => ({ ...d, stock: l.stock }));
+    case 'tap':
+      return applyRecordEvent(db, 'taps', ev, (l, d) => ({ ...d, currentLiters: l.currentLiters }));
+    case 'customer':
+      return applyRecordEvent(db, 'customers', ev, (l, d) => ({ ...d, currentBalance: l.currentBalance, totalSpent: l.totalSpent }));
+    case 'compSettings':
+      return ev.data && typeof ev.data === 'object' ? { ...db, compSettings: ev.data } : db;
+    case 'privacyContact':
+      return ev.data && typeof ev.data === 'object' ? { ...db, privacyContact: ev.data } : db;
+    case 'itemCancel': {
+      const c = ev.data;
+      if (!c || typeof c !== 'object' || typeof c.id !== 'string') return db;
+      const cur = db.itemCancels ?? [];
+      return cur.some(x => x.id === c.id) ? db : { ...db, itemCancels: [...cur, c].slice(-MAX_CANCELS) };
+    }
+    case 'stockDelta': {
+      const d = Number(ev.delta);
+      if (!Number.isFinite(d) || d === 0) return db;
+      if (ev.target === 'menu') {
+        return { ...db, menuItems: (db.menuItems ?? []).map(i => (i.id === ev.id && i.trackStock ? { ...i, stock: Math.max(0, (Number(i.stock) || 0) + d) } : i)) };
+      }
+      if (ev.target === 'tap') {
+        return { ...db, taps: db.taps.map(t => (t.id === ev.id ? { ...t, currentLiters: Math.max(0, Math.round((t.currentLiters + d) * 1000) / 1000) } : t)) };
+      }
+      return db;
+    }
+    default:
+      return db;
+  }
+}
 
 // ---- Sales return (partial return of a bill) ----
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -1187,6 +1248,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       active: data.active,
       createdAt: new Date().toISOString(),
     };
+    // A stock figure typed into the form is a correction: tell the other phone the DIFFERENCE.
+    const before = list.find(i => i.id === id);
+    if (before && before.trackStock && item.trackStock && item.stock !== before.stock) queueStockDelta('menu', id, item.stock - before.stock);
     setDb(prev => {
       const cur = prev.menuItems ?? [];
       const exists = cur.some(i => i.id === id);
@@ -1202,6 +1266,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   // Adds or removes pieces from the stock count (for example when a delivery comes).
   const adjustMenuStock = useCallback((id: string, delta: number) => {
+    // Tell the other phone about this change (as "+5", not as a new total).
+    if (dbRef.current.menuItems?.find(i => i.id === id)?.trackStock) queueStockDelta('menu', id, delta);
     setDb(prev => ({
       ...prev,
       menuItems: (prev.menuItems ?? []).map(i => (i.id === id && i.trackStock ? { ...i, stock: Math.max(0, (Number(i.stock) || 0) + delta) } : i)),
@@ -1280,6 +1346,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const saveBeer = useCallback((data: Partial<Tap> & { name: string; tapNumber: number }) => {
+    // A keg level typed into the form is a correction: tell the other phone the DIFFERENCE.
+    if (data.id) {
+      const was = dbRef.current.taps.find(t => t.id === data.id);
+      const diff = Math.round(((data.currentLiters ?? 0) - (was?.currentLiters ?? 0)) * 1000) / 1000;
+      if (was && diff !== 0) queueStockDelta('tap', data.id, diff);
+    }
     setDb(prev => {
       if (data.id) {
         return {
@@ -1517,15 +1589,47 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   // Adds the other phone's records (all at once, in one update).
   const mergeEvents = useCallback((events: PosEvent[]) => {
+    // Liquor from the other phone used up (or gave back) open-bottle ml there: keep the ml here the same.
+    const here = deviceId();
+    const seen = new Map<string, Invoice['excise']>();
+    let open = readOpen();
+    let changedOpen = false;
+    const shift = (block: NonNullable<Invoice['excise']>, sign: 1 | -1) => {
+      for (const b of block.brands) {
+        const next = Math.max(0, (open[b.brandId] ?? 0) + sign * (b.openAfter - b.openBefore));
+        open = { ...open };
+        if (next > 0) open[b.brandId] = next;
+        else delete open[b.brandId];
+        changedOpen = true;
+      }
+    };
+    for (const ev of events) {
+      const p: any = ev.payload;
+      if (ev.kind === 'invoice' && p?.excise && p.excise.device !== here && !dbRef.current.invoices.some(i => i.id === p.id)) {
+        seen.set(p.id, p.excise);
+        shift(p.excise, 1);
+      } else if (ev.kind === 'void' && p?.id) {
+        const known = dbRef.current.invoices.find(i => i.id === p.id)?.excise ?? seen.get(p.id);
+        if (known && known.device !== here) shift(known, -1);
+      }
+    }
+    if (changedOpen) writeOpen(open);
     setDb(prev => events.reduce((cur, ev) => applyPosEvent(cur, ev), prev));
+  }, []);
+
+  // Changes to settings, prices, menu and rules made on the other phone
+  const mergeCfg = useCallback((events: CfgEvent[]) => {
+    setDb(prev => events.reduce((cur, ev) => applyCfgEvent(cur, ev), prev));
   }, []);
 
   useEffect(() => {
     storeBridge.merge = mergeEvents;
+    storeBridge.mergeCfg = mergeCfg;
     return () => {
       storeBridge.merge = null;
+      storeBridge.mergeCfg = null;
     };
-  }, [mergeEvents]);
+  }, [mergeEvents, mergeCfg]);
 
   const value: StoreContextValue = {
     db, cart, currentView, modal, navigate, openModal, closeModal,
