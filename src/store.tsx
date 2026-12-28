@@ -1,3 +1,4 @@
+// GitHub path: src/store.tsx
 import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
 import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings, Recipe, RecipeIngredient, HappyHourRule, CompSettings, ItemCancel, PrivacyContact, MenuItem } from './types';
 import { loadState, saveState, resetToSample, clearAllData, bootFromIdb } from './data';
@@ -16,6 +17,7 @@ import {
 } from './lib/exciseLink';
 import { applyMenuStock, buildMenuLine, isMenuLineId, menuItemFor, menuLineId, menuShortage, validateMenuItem } from './lib/menuItems';
 import { buildComplimentaryInvoice, cartValue, checkComplimentary, getCompSettings, staffCompValueToday } from './lib/complimentary';
+import { dryDayBlocked } from './lib/dryDay';
 import { applyRecipeStock, buildRecipeLine, isRecipeLineId, recipeIsValid, recipeLineId, ticketShortage } from './lib/cocktails';
 import {
   alwaysInterstate,
@@ -896,6 +898,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const processCheckout = useCallback((method: 'Cash' | 'Card' | 'Tab'): string | null => {
+    if (dryDayBlocked(cart)) return null;
     if (cart.length === 0) {
       alert('Ticket is empty! Please add items first.');
       return null;
@@ -986,6 +989,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const processComplimentary = useCallback(
     (input: { reason: string; guest?: string }, isOwner: boolean): { ok: boolean; message: string; invoiceId?: string } => {
       if (cart.length === 0) return { ok: false, message: 'Ticket is empty! Please add items first.' };
+      if (dryDayBlocked(cart)) return { ok: false, message: 'Aaj dry day hai.' };
       const check = checkComplimentary({
         reason: input.reason,
         value: cartValue(cart),
@@ -1072,6 +1076,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const quickPour = useCallback((tapId: string) => {
+    if (dryDayBlocked()) return;
     setDb(prev => {
       const tap = prev.taps.find(t => t.id === tapId);
       if (!tap) return prev;
@@ -1126,6 +1131,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const processTableCheckout = useCallback((items: CartItem[], method: 'Cash' | 'Card'): string | null => {
+    if (dryDayBlocked(items)) return null;
     if (items.length === 0) return null;
     const invoiceId = genId('inv');
     // Liquor on the bill: work out its Excise entry now and use up the open-bottle ml on this phone.
