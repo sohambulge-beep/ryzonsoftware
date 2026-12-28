@@ -1,3 +1,4 @@
+// GitHub path: src/views/DataExportView.tsx
 import { useEffect, useState } from "react";
 import { type BankAccount, listBankAccounts } from "@/lib/bankService";
 import {
@@ -8,6 +9,7 @@ import {
   exportDailySales,
   exportTpReceipts,
 } from "@/lib/dataExportService";
+import { TallyExportCard } from "@/components/TallyExportCard";
 
 const input = "w-full rounded-md border px-3 py-2 text-sm bg-background";
 const btn = "rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground disabled:opacity-50";
@@ -134,6 +136,8 @@ export default function DataExportView() {
             {busy === "bank" ? "Preparing..." : "Download bank entries"}
           </button>
         </div>
+
+        <TallyExportCard from={from} to={to} />
       </section>
 
       {last && (
