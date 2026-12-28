@@ -1,3 +1,4 @@
+// GitHub path: src/views/DashboardView.tsx
 import { useStore } from '@/store';
 import { fmtMoney, fmtTime } from '@/utils';
 import { TapCard } from '@/components/TapCard';
@@ -7,6 +8,7 @@ import { useInsights } from '@/hooks/useInsights';
 import type { AlertSeverity } from '@/hooks/useAlerts';
 import { usePlan } from '@/lib/plan';
 import { SalesTargetCard } from '@/components/SalesTargetCard';
+import { SetupChecklist } from '@/components/SetupChecklist';
 
 const SEVERITY_STYLES: Record<AlertSeverity, { dot: string; bg: string; border: string; icon: string }> = {
   critical: { dot: 'bg-red-500', bg: 'bg-red-950/40', border: 'border-red-800/50', icon: 'text-red-400' },
@@ -66,6 +68,8 @@ export function DashboardView() {
           </div>
         ))}
       </div>
+
+      <SetupChecklist />
 
       <SalesTargetCard />
 
