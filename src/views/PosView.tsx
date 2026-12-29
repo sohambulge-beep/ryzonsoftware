@@ -1,4 +1,3 @@
-// GitHub path: src/views/PosView.tsx
 import { useState, useMemo, useEffect } from 'react';
 import { useStore } from '@/store';
 import { fmtMoney } from '@/utils';
@@ -17,6 +16,7 @@ import { isLiquorLineId, liquorLineId, nonLiquorTotal, type LiquorBrand } from '
 import { bestOffer, fmt12, liveRules } from '@/lib/happyHour';
 import { COMP_REASONS, cartCost, cartValue } from '@/lib/complimentary';
 import { DryDayCard } from '@/components/DryDayCard';
+import { ComboCard } from '@/components/ComboCard';
 
 const CATEGORIES = ['all', 'IPA', 'Stout', 'Lager', 'Wheat'];
 
@@ -185,6 +185,7 @@ export function PosView() {
       {/* Menu & Taps */}
       <div className="lg:col-span-7 space-y-4">
         <DryDayCard isOwner={isOwner} />
+        <ComboCard isOwner={isOwner} />
         {liveOffers.length > 0 && (
           <div className="text-xs rounded-lg px-3 py-2 border bg-emerald-950/40 border-emerald-800/60 text-emerald-300">
             <i className="fa-solid fa-clock mr-1.5" />
