@@ -1,6 +1,7 @@
 // GitHub path: src/lib/receiptPrint.ts
 import type { Invoice, KotRecord, Settings } from '@/types';
 import { LIQUOR_VAT_PERCENT, liquorVat } from './liquorVat';
+import { comboSaving } from './combos';
 
 // Thermal receipt printing (58 mm and 80 mm paper).
 // It builds a small, plain receipt and prints only that, through the phone's or computer's normal print dialog.
@@ -109,6 +110,8 @@ export function buildInvoiceReceipt(inv: Invoice, settings: Settings): string {
     out.push(row(`Tax (${((settings?.taxRate ?? 0) * 100).toFixed(1)}%)`, money(inv.tax)));
   }
   out.push(row('TOTAL', money(inv.total), 'b big'));
+  const saved = comboSaving(inv.items);
+  if (saved > 0) out.push(`<div class="small">Combo offer: you saved ${money(saved)} (already deducted)</div>`);
   const lv = liquorVat(inv.items);
   if (lv.amount > 0) {
     out.push(`<div class="small">Liquor ${money(lv.amount)} = ${money(lv.taxable)} + VAT ${LIQUOR_VAT_PERCENT}% ${money(lv.vat)} (included)</div>`);
