@@ -1,5 +1,4 @@
-// GitHub path: src/store.tsx
-import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo, type ReactNode } from 'react';
 import type { AppData, CartItem, ViewId, ModalId, Customer, Tap, Supplier, Expense, Invoice, InvoiceGst, Payment, Purchase, Settings, Recipe, RecipeIngredient, HappyHourRule, CompSettings, ItemCancel, PrivacyContact, MenuItem } from './types';
 import { loadState, saveState, resetToSample, clearAllData, bootFromIdb } from './data';
 import { genId, genInvoiceNo, genReceiptNo, genPoNo, todayStr } from './utils';
@@ -18,6 +17,7 @@ import {
 import { applyMenuStock, buildMenuLine, isMenuLineId, menuItemFor, menuLineId, menuShortage, validateMenuItem } from './lib/menuItems';
 import { buildComplimentaryInvoice, cartValue, checkComplimentary, getCompSettings, staffCompValueToday } from './lib/complimentary';
 import { dryDayBlocked } from './lib/dryDay';
+import { applyCombos, COMBO_EVENT } from './lib/combos';
 import { applyRecipeStock, buildRecipeLine, isRecipeLineId, recipeIsValid, recipeLineId, ticketShortage } from './lib/cocktails';
 import {
   alwaysInterstate,
@@ -568,7 +568,15 @@ const StoreContext = createContext<StoreContextValue | null>(null);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [db, setDb] = useState<AppData>(() => loadState());
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [rawCart, setCart] = useState<CartItem[]>([]);
+  // Combo offers: ticket ki har jagah combo wala total dikhta aur bill hota hai.
+  const [comboVersion, setComboVersion] = useState(0);
+  useEffect(() => {
+    const refresh = () => setComboVersion(v => v + 1);
+    window.addEventListener(COMBO_EVENT, refresh);
+    return () => window.removeEventListener(COMBO_EVENT, refresh);
+  }, []);
+  const cart = useMemo(() => applyCombos(rawCart), [rawCart, comboVersion]);
   const [cartCustomerId, setCartCustomerId] = useState('');
   const [currentView, setCurrentView] = useState<ViewId>('dashboard');
   const [modal, setModal] = useState<ModalState>({ id: null });
